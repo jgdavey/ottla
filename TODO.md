@@ -80,9 +80,11 @@ is the way to scale producers. Possibly consider an opt-in mode that
 skips the trigger and relies on polling for very hot topics.
 
 ### Per-call overhead in `append!`
-- With a string topic, `insert-records` runs a `fetch-topic` lookup on
-  every call. Cache topic metadata (it's immutable after creation) or
-  let callers pass the topic map.
+- With a string topic, `insert-records` still runs a `fetch-topic`
+  lookup on every call. Callers can pass a topic map to skip it; a
+  per-config cache (an atom from `make-config`, evicted by
+  `remove-topic!`, retried once on `undefined_table`) would make the
+  string form fast too.
 - Without a `:conn` in the config, `insert-records` opens a new
   connection per call via `conn-map`. Steer users towards a pool in
   the docs, or warn when this path is taken.

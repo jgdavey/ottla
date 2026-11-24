@@ -5,6 +5,10 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ## [Unreleased]
 
+### Added
+
+* `append!` and `append-one!` accept a topic map (as returned by `add-topic!`, `ensure-topic`, or `list-topics`) in place of a topic name, skipping the per-call topic lookup.
+
 ### Fixed
 
 * Consumers could permanently skip records when producers committed out of eid order (e.g. a transaction holding eid 10 open while another committed eid 11). Appends to a topic are now serialized by a per-topic advisory lock taken in a `BEFORE INSERT` statement trigger, so eid order matches commit order.

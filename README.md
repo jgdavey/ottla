@@ -229,6 +229,22 @@ To insert a single record, use `append-one!`:
                    {:serialize-key :string :serialize-value :json})
 ```
 
+When `topic` is a name, each append first looks up the topic's column
+types. To skip that query, pass the topic map returned by `add-topic!`,
+`ensure-topic`, or `list-topics` instead:
+
+```clojure
+(def events (ottla/ensure-topic config "events" {:key-type :text :value-type :jsonb}))
+
+(ottla/append-one! config events
+                   {:key "user-123" :value {:event "login"}}
+                   {:serialize-value :json})
+```
+
+The map's `:key-type` and `:value-type` must match the topic. Topics
+can't change after creation, but if one is removed and recreated with
+different types, fetch a fresh map.
+
 #### Concurrent producers and ordering
 
 Appends to a topic are serialized: each topic has a trigger that takes

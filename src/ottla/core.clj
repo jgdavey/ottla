@@ -250,10 +250,17 @@
   [config selection new-offset]
   (postgres/reset-offset! config selection new-offset))
 
+(defn- topic-arg
+  [topic]
+  (if (map? topic) topic (name topic)))
+
 (defn append!
   "Add records to a topic stream.
     - `config`   a connected config map
-    - `topic`    the name of the topic (must already exist)
+    - `topic`    the name of the topic (must already exist), or a topic map
+                 as returned by `add-topic!`, `ensure-topic`, or `list-topics`.
+                 Passing a topic map skips looking up the topic's column
+                 types on every call.
     - `records`  a seq of records to insert (see below)
     - `opts`     option map:
        - `:serialize-key`   Key serializer. Must be a keyword or function.
@@ -271,9 +278,10 @@
 
   Returns the largest eid inserted by the batch."
   [config topic records & {:as opts}]
-  (postgres/insert-records config (name topic) records opts))
+  (postgres/insert-records config (topic-arg topic) records opts))
 
 (defn append-one!
-  "Like append! but for a single record. Returns the inserted eid."
+  "Like append! but for a single record. `topic` may be a topic name or a
+  topic map, as for `append!`. Returns the inserted eid."
   [config topic record & {:as opts}]
-  (postgres/insert-records config (name topic) [record] opts))
+  (postgres/insert-records config (topic-arg topic) [record] opts))

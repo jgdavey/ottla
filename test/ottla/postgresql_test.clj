@@ -126,6 +126,17 @@
                   (postgres/fetch-records! *config* selection)))
       (is (= [] (postgres/fetch-records! *config* selection))))))
 
+(deftest insert-records-rejects-invalid-topic-maps-test
+  (postgres/create-topic *config* "checked" :key-type :text :value-type :text)
+  (let [rec [{:key "k" :value "v"}]]
+    (is (thrown-with-msg? IllegalArgumentException #"no :topic"
+                          (postgres/insert-records *config* {:key-type :text :value-type :text} rec)))
+    (is (thrown-with-msg? IllegalArgumentException #"invalid :value-type"
+                          (postgres/insert-records *config* {:topic "checked" :key-type :text} rec)))
+    (is (thrown-with-msg? IllegalArgumentException #"invalid :key-type"
+                          (postgres/insert-records *config* {:topic "checked" :key-type :int :value-type :text} rec)))
+    (is (= 1 (postgres/insert-records *config* {:topic "checked" :key-type :text :value-type :text} rec)))))
+
 (deftest concurrent-producers-no-skipped-records-test
   ;; Producer A inserts and holds its transaction open. Producer B inserts
   ;; and commits. A consumer fetches, then A commits. The consumer must

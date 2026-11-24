@@ -434,14 +434,33 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s()")
                               {:topic selection}
                               selection)))
 
+(defn- topic-map-arg
+  "Validate a caller-supplied topic map. The table name is always derived
+  from `:topic`, never taken from the map, so a map can't direct an insert
+  at an arbitrary table in the schema."
+  [{:keys [topic key-type value-type] :as topic-map}]
+  (when-not (and (string? topic) (seq topic))
+    (throw (IllegalArgumentException. (str "Topic map has no :topic: " (pr-str topic-map)))))
+  (doseq [[k t] [[:key-type key-type] [:value-type value-type]]]
+    (when-not (contains? column-types t)
+      (throw (IllegalArgumentException.
+              (str "Topic map has invalid " k " " (pr-str t) "; must be one of " column-types)))))
+  {:topic topic
+   :table-name (topic-table-name topic)
+   :key-type key-type
+   :value-type value-type})
+
 (defn insert-records
+  "Insert records into a topic. `topic` is a topic name, or a topic map
+  with `:topic`, `:key-type`, and `:value-type`; passing a map skips the
+  topic lookup."
   [{:keys [conn conn-map schema] :as cfg}
    topic
    records
    & {:keys [serialize-key serialize-value]
       :as opts}]
   (let [{:keys [table-name key-type value-type]} (if (map? topic)
-                                                   topic
+                                                   (topic-map-arg topic)
                                                    (fetch-topic cfg topic))
         table-name (keyword schema table-name)
         serialize-key (get-serializer! serialize-key key-type)

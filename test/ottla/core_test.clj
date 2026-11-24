@@ -299,6 +299,22 @@
     (is (thrown-with-msg? Exception #"definition differs"
                           (ottla/ensure-topic *config* topic {:key-type :jsonb})))))
 
+(deftest test-append-with-topic-map
+  (let [topic "mapped"
+        topic-map (ottla/ensure-topic *config* topic {:key-type :text :value-type :text})
+        rows #(mapv (juxt :key :value)
+                    (pg/execute th/*conn*
+                                (str "select key, value from " (:schema *config*)
+                                     ".log__mapped order by eid")))]
+    (is (= 1 (ottla/append! *config* topic-map [{:key "a" :value "1"}])))
+    (is (= 2 (ottla/append-one! *config* (first (ottla/list-topics *config*))
+                                {:key "b" :value "2"})))
+    (test/testing "a :table-name in the map is ignored; the table comes from :topic"
+      (is (= 3 (ottla/append-one! *config* (assoc topic-map :table-name "topics")
+                                  {:key "c" :value "3"}))))
+    (is (= [["a" "1"] ["b" "2"] ["c" "3"]] (rows)))
+    (is (= [topic-map] (ottla/list-topics *config*)))))
+
 (deftest add-topic-spec-test
   (ottla/with-connected-config [config {:conn-map th/conn-params
                                         :schema "spec_run"}]

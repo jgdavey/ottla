@@ -96,9 +96,12 @@
                                       :ottla.record/value]
                              :opt-un [:ottla.record/meta]))
 
+(s/def :ottla.append/topic (s/or :name :ottla.topic/topic
+                                  :topic-map :ottla/topic-map))
+
 (s/fdef ottla/append!
   :args (s/cat :config :ottla/config
-               :topic :ottla.topic/topic
+               :topic :ottla.append/topic
                :records (s/coll-of :ottla/record :min-count 1)
                :opts (s/keys* :opt-un [:ottla.append/serialize-key
                                        :ottla.append/serialize-value]))
@@ -106,7 +109,7 @@
 
 (s/fdef ottla/append-one!
   :args (s/cat :config :ottla/config
-               :topic :ottla.topic/topic
+               :topic :ottla.append/topic
                :record :ottla/record
                :opts (s/keys* :opt-un [:ottla.append/serialize-key
                                        :ottla.append/serialize-value]))
