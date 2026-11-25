@@ -1,6 +1,7 @@
 (ns ottla.core
   (:require [ottla.postgresql :as postgres]
             [ottla.consumer :as consumer]
+            [ottla.listener :as listener]
             [ottla.serde.edn]
             [ottla.serde.json]
             [ottla.serde.string])
@@ -145,6 +146,32 @@
   Returns the number of records deleted."
   [config topic & {:as opts}]
   (postgres/trim-topic config (name topic) opts))
+
+(defn start-listener
+  "Start a LISTEN/NOTIFY listener that many consumers can share, using a
+  single database connection. Pass it to `start-consumer` as `:listener`.
+  The listener is Closeable; close it after the consumers that use it.
+
+  The listener runs as one long-lived task on an executor, which it
+  occupies for as long as the listener is open.
+
+    - `config` a config map (`:conn-map` is used to connect)
+    - `opts` option map:
+      - `:conn-map`          a pg2 connection map for the listener, in place of
+                             the config's (e.g. to LISTEN on a direct connection
+                             while fetches go through PgBouncer)
+      - `:executor`          an ExecutorService to run the listener's task on. It
+                             must have a thread to spare for as long as the
+                             listener is open. When omitted, the listener
+                             creates a single-threaded one, and shuts it down on
+                             close. On close, the listener cancels its task on an
+                             executor you pass in, but never shuts it down.
+      - `:listen-min-ms`     (int) min delay between checks, used right after activity (default 2)
+      - `:listen-max-ms`     (int) max delay between checks; the delay doubles while idle up to this (default 250)
+      - `:reconnect-ms`      (int) how long to wait before reconnecting after a disconnect (default 2000)
+      - `:exception-handler` (fn [e]) handle exceptions raised while waking consumers"
+  [config & {:as opts}]
+  (listener/start-listener config opts))
 
 (defn start-consumer
   "Start a consumer process. This will spin up several worker threads to

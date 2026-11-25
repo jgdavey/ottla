@@ -1,0 +1,135 @@
+(ns ottla.listener-test
+  (:require [clojure.test :as test :refer [deftest is testing]]
+            [ottla.test-helpers :as th :refer [*config*]]
+            [ottla.core :as ottla]
+            [ottla.consumer :as consumer]
+            [pg.core :as pg])
+  (:import [java.util.concurrent Executors ExecutorService ScheduledExecutorService]))
+
+(test/use-fixtures :each
+  th/instrument-fixture
+  th/config-fixture
+  th/connection-fixture)
+
+(defn- eventually
+  "Poll `pred` every 10ms until it returns truthy or `ms` elapse. Returns
+  the last result."
+  [ms pred]
+  (let [deadline (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (let [r (pred)]
+        (if (or r (> (System/currentTimeMillis) deadline))
+          r
+          (do (Thread/sleep 10) (recur)))))))
+
+(defn- collector []
+  (let [seen (atom [])]
+    [seen (fn [_ recs] (swap! seen into (map :key recs)))]))
+
+(defn- text-topic! [topic]
+  (ottla/add-topic! *config* topic {:key-type :text :value-type :text}))
+
+(defn- append! [topic k]
+  (ottla/append-one! *config* topic {:key k :value k}))
+
+(def ^:private consumer-config #(dissoc *config* :conn))
+
+;; Long enough that a delivery within the test's wait can only have come
+;; from a notification, not a poll.
+(def ^:private no-poll-ms 60000)
+
+(deftest shared-listener-test
+  (text-topic! "aa")
+  (text-topic! "bb")
+  (with-open [listener (ottla/start-listener *config*)]
+    (let [[aa-1 h-aa-1] (collector)
+          [aa-2 h-aa-2] (collector)
+          [bb h-bb] (collector)
+          opts {:listener listener :poll-ms no-poll-ms}]
+      (with-open [_c-aa-2 (ottla/start-consumer (consumer-config) {:topic "aa" :group "two"} h-aa-2 opts)
+                  c-bb (ottla/start-consumer (consumer-config) {:topic "bb"} h-bb opts)]
+        (with-open [_c-aa-1 (ottla/start-consumer (consumer-config) {:topic "aa" :group "one"} h-aa-1 opts)]
+          (append! "aa" "a1")
+          (append! "bb" "b1")
+          (is (eventually 2000 #(= ["a1"] @aa-1)))
+          (is (eventually 2000 #(= ["a1"] @aa-2)))
+          (is (eventually 2000 #(= ["b1"] @bb))))
+        (testing "closing one consumer leaves the others subscribed"
+          (append! "aa" "a2")
+          (is (eventually 2000 #(= ["a1" "a2"] @aa-2)))
+          (is (= ["a1"] @aa-1)))
+        (is (= :running (:state (consumer/status c-bb))))))))
+
+(deftest poll-only-consumer-test
+  (text-topic! "polled")
+  (let [[seen handler] (collector)]
+    (with-open [_c (ottla/start-consumer (consumer-config) {:topic "polled"} handler
+                                         {:listener false :poll-ms 50})]
+      (append! "polled" "p1")
+      (is (eventually 2000 #(= ["p1"] @seen)))
+      (append! "polled" "p2")
+      (is (eventually 2000 #(= ["p1" "p2"] @seen))))))
+
+(deftest shared-scheduler-test
+  (text-topic! "sched")
+  (let [^ScheduledExecutorService scheduler (Executors/newScheduledThreadPool 1)
+        [seen-1 h-1] (collector)
+        [seen-2 h-2] (collector)]
+    (try
+      (with-open [_c1 (ottla/start-consumer (consumer-config) {:topic "sched" :group "one"} h-1
+                                            {:scheduler scheduler :listener false :poll-ms 50})
+                  _c2 (ottla/start-consumer (consumer-config) {:topic "sched" :group "two"} h-2
+                                            {:scheduler scheduler :poll-ms no-poll-ms})]
+        (append! "sched" "s1")
+        (is (eventually 2000 #(= ["s1"] @seen-1)) "polled on the shared scheduler")
+        (is (eventually 2000 #(= ["s1"] @seen-2)) "notified through its own listener"))
+      (is (not (.isShutdown scheduler)) "consumers leave a passed-in scheduler running")
+      (finally
+        (.shutdownNow scheduler)))))
+
+(deftest listener-on-passed-executor-test
+  (text-topic! "exec")
+  (let [app-name "ottla-listener-executor-test"
+        listener-conn-map (assoc th/conn-params :pg-params {"application_name" app-name})
+        backends #(pg/execute th/*conn*
+                              "select pid from pg_stat_activity where application_name = $1"
+                              {:params [app-name]})
+        ^ExecutorService executor (Executors/newCachedThreadPool)
+        [seen handler] (collector)]
+    (try
+      (with-open [listener (ottla/start-listener *config* {:executor executor
+                                                           :conn-map listener-conn-map})
+                  _c (ottla/start-consumer (consumer-config) {:topic "exec"} handler
+                                           {:listener listener :poll-ms no-poll-ms})]
+        (append! "exec" "e1")
+        (is (eventually 2000 #(= ["e1"] @seen))))
+      (is (eventually 2000 #(empty? (backends))) "closing the listener closes its connection")
+      (is (not (.isShutdown executor)) "the listener leaves a passed-in executor running")
+      (finally
+        (.shutdownNow executor)))))
+
+(deftest listener-reconnect-test
+  (text-topic! "flaky")
+  (let [app-name "ottla-listener-reconnect-test"
+        listener-conn-map (assoc th/conn-params :pg-params {"application_name" app-name})
+        backends #(pg/execute th/*conn*
+                              "select pid from pg_stat_activity where application_name = $1"
+                              {:params [app-name]})
+        [seen handler] (collector)]
+    (with-open [listener (ottla/start-listener *config* {:conn-map listener-conn-map :reconnect-ms 50})
+                _c (ottla/start-consumer (consumer-config) {:topic "flaky"} handler
+                                         {:listener listener :poll-ms no-poll-ms})]
+      (append! "flaky" "f1")
+      (is (eventually 2000 #(= ["f1"] @seen)))
+      (let [[{:keys [pid]}] (backends)]
+        (is pid "the listener connection is visible")
+        (pg/execute th/*conn* "select pg_terminate_backend($1)" {:params [pid]})
+        ;; Appended while the listener is down; the notification is lost,
+        ;; so this arrives through the wake-up after re-LISTENing.
+        (append! "flaky" "f2")
+        (is (eventually 2000 #(= ["f1" "f2"] @seen)))
+        (is (eventually 2000 #(let [[{new-pid :pid}] (backends)]
+                                (and new-pid (not= pid new-pid))))
+            "the listener reconnected")
+        (append! "flaky" "f3")
+        (is (eventually 2000 #(= ["f1" "f2" "f3"] @seen)))))))

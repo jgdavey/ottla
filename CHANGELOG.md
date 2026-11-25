@@ -7,6 +7,7 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ### Added
 
+* `start-listener`: a LISTEN connection that many consumers can share. Pass it to `start-consumer` as `:listener`.
 * `append!` and `append-one!` accept a topic map (as returned by `add-topic!`, `ensure-topic`, or `list-topics`) in place of a topic name, skipping the per-call topic lookup.
 
 ### Fixed
