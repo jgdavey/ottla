@@ -45,10 +45,10 @@
     (let [[aa-1 h-aa-1] (collector)
           [aa-2 h-aa-2] (collector)
           [bb h-bb] (collector)
-          opts {:listener listener :poll-ms no-poll-ms}]
-      (with-open [_c-aa-2 (ottla/start-consumer (consumer-config) {:topic "aa" :group "two"} h-aa-2 opts)
-                  c-bb (ottla/start-consumer (consumer-config) {:topic "bb"} h-bb opts)]
-        (with-open [_c-aa-1 (ottla/start-consumer (consumer-config) {:topic "aa" :group "one"} h-aa-1 opts)]
+          opts {:poll-ms no-poll-ms}]
+      (with-open [_c-aa-2 (ottla/start-listening-consumer (consumer-config) listener {:topic "aa" :group "two"} h-aa-2 opts)
+                  c-bb (ottla/start-listening-consumer (consumer-config) listener {:topic "bb"} h-bb opts)]
+        (with-open [_c-aa-1 (ottla/start-listening-consumer (consumer-config) listener {:topic "aa" :group "one"} h-aa-1 opts)]
           (append! "aa" "a1")
           (append! "bb" "b1")
           (is (eventually 2000 #(= ["a1"] @aa-1)))
@@ -63,8 +63,8 @@
 (deftest poll-only-consumer-test
   (text-topic! "polled")
   (let [[seen handler] (collector)]
-    (with-open [_c (ottla/start-consumer (consumer-config) {:topic "polled"} handler
-                                         {:listener false :poll-ms 50})]
+    (with-open [_c (ottla/start-poll-only-consumer (consumer-config) {:topic "polled"} handler
+                                                 {:poll-ms 50})]
       (append! "polled" "p1")
       (is (eventually 2000 #(= ["p1"] @seen)))
       (append! "polled" "p2")
@@ -76,9 +76,9 @@
         [seen-1 h-1] (collector)
         [seen-2 h-2] (collector)]
     (try
-      (with-open [_c1 (ottla/start-consumer (consumer-config) {:topic "sched" :group "one"} h-1
-                                            {:scheduler scheduler :listener false :poll-ms 50})
-                  _c2 (ottla/start-consumer (consumer-config) {:topic "sched" :group "two"} h-2
+      (with-open [_c1 (ottla/start-poll-only-consumer (consumer-config) {:topic "sched" :group "one"} h-1
+                                                    {:scheduler scheduler :poll-ms 50})
+                  _c2 (ottla/start-standalone-consumer (consumer-config) {:topic "sched" :group "two"} h-2
                                             {:scheduler scheduler :poll-ms no-poll-ms})]
         (append! "sched" "s1")
         (is (eventually 2000 #(= ["s1"] @seen-1)) "polled on the shared scheduler")
@@ -99,8 +99,8 @@
     (try
       (with-open [listener (ottla/start-listener *config* {:executor executor
                                                            :conn-map listener-conn-map})
-                  _c (ottla/start-consumer (consumer-config) {:topic "exec"} handler
-                                           {:listener listener :poll-ms no-poll-ms})]
+                  _c (ottla/start-listening-consumer (consumer-config) listener {:topic "exec"} handler
+                                                         {:poll-ms no-poll-ms})]
         (append! "exec" "e1")
         (is (eventually 2000 #(= ["e1"] @seen))))
       (is (eventually 2000 #(empty? (backends))) "closing the listener closes its connection")
@@ -117,8 +117,8 @@
                               {:params [app-name]})
         [seen handler] (collector)]
     (with-open [listener (ottla/start-listener *config* {:conn-map listener-conn-map :reconnect-ms 50})
-                _c (ottla/start-consumer (consumer-config) {:topic "flaky"} handler
-                                         {:listener listener :poll-ms no-poll-ms})]
+                _c (ottla/start-listening-consumer (consumer-config) listener {:topic "flaky"} handler
+                                                       {:poll-ms no-poll-ms})]
       (append! "flaky" "f1")
       (is (eventually 2000 #(= ["f1"] @seen)))
       (let [[{:keys [pid]}] (backends)]

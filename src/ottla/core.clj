@@ -149,7 +149,7 @@
 
 (defn start-listener
   "Start a LISTEN/NOTIFY listener that many consumers can share, using a
-  single database connection. Pass it to `start-consumer` as `:listener`.
+  single database connection. Pass it to `start-listening-consumer`.
   The listener is Closeable; close it after the consumers that use it.
 
   The listener runs as one long-lived task on an executor, which it
@@ -173,11 +173,15 @@
   [config & {:as opts}]
   (listener/start-listener config opts))
 
-(defn start-consumer
-  "Start a consumer process. This will spin up several worker threads to
-  handle the machinery of listening to the topic, and at least 2
-  database connections (one for LISTEN/NOTIFY and one for fetching
-  and committing).
+(defn start-standalone-consumer
+  "Start a standalone consumer. The consumer runs its handler on a worker
+  thread of its own, uses a database connection (or pool) for fetching and
+  committing, and starts a listener of its own, with its own LISTEN
+  connection, to learn about new records as they're appended.
+
+  To share one listener across many consumers, use
+  `start-listening-consumer` instead. To poll only, with no listener,
+  use `start-poll-only-consumer`.
 
   If no subscription exists for the given topic and group, one is created
   automatically at startup with the cursor set to 0 (reads from the
@@ -188,13 +192,47 @@
        - `:group`        (string) name of listening group (default: \"default\")
        - `:commit-mode`  #{:manual :auto :tx-wrap} (default: :auto)
     - `handler` a function that will receive a sequence of deserialized records
-    - `opts` option map:
-      - `:poll-ms`           (int) how often to fallback to polling
-      - `:await-close-ms`    (int) how long to wait when closing consumer
+    - `opts` option map. All the options of `start-listening-consumer`, plus
+      these, which configure the consumer's listener:
       - `:listen-min-ms`     (int) min delay between LISTEN checks, used right after activity (default 2)
       - `:listen-max-ms`     (int) max delay between LISTEN checks; the delay doubles while idle up to this (default 250)
       - `:listen-ms`         (int) alias for `:listen-max-ms`
-      - `:reconnect-ms`      (int) how long to wait before reconnecting the listener after a disconnect (default 5000)
+      - `:reconnect-ms`      (int) how long to wait before reconnecting the listener after a disconnect (default 2000)
+
+  The `:exception-handler` also handles exceptions raised in the listener."
+  ^Consumer
+  [config selection handler & {:as opts}]
+  (consumer/start-standalone-consumer config selection handler opts))
+
+(defn start-consumer
+  "Alias for `start-standalone-consumer`."
+  ^Consumer
+  [config selection handler & {:as opts}]
+  (consumer/start-standalone-consumer config selection handler opts))
+
+(defn start-listening-consumer
+  "Start a consumer that learns about new records through `listener`, a
+  listener from `start-listener` that many consumers can share. The
+  consumer opens no LISTEN connection of its own. Close the listener after
+  the consumers that use it.
+
+  As with `start-standalone-consumer`, the consumer runs its handler on a worker
+  thread of its own, uses a database connection (or pool) for fetching and
+  committing, and creates its subscription if it doesn't exist yet.
+
+    - `listener`  a listener from `start-listener`
+    - `selection` a topic (string) or a map:
+       - `:topic`        (string) name of topic to listen to
+       - `:group`        (string) name of listening group (default: \"default\")
+       - `:commit-mode`  #{:manual :auto :tx-wrap} (default: :auto)
+    - `handler` a function that will receive a sequence of deserialized records
+    - `opts` option map:
+      - `:poll-ms`           (int) how often to poll for new records (default 15000)
+      - `:await-close-ms`    (int) how long to wait when closing consumer
+      - `:scheduler`         a ScheduledExecutorService for polling. When
+                             omitted, the consumer creates a single-threaded one,
+                             and shuts it down on close. A scheduler you pass in
+                             is never shut down by the consumer.
       - `:exception-handler` (fn [e]) handle raised exceptions
       - `:xform`             (fn) transducer for post-deserialization processing
       - `:deserialize-key`   Key deserializer. Keyword or function
@@ -206,8 +244,19 @@
   for the serializers: :string, :json, and :edn
   "
   ^Consumer
+  [config listener selection handler & {:as opts}]
+  (consumer/start-listening-consumer config listener selection handler opts))
+
+(defn start-poll-only-consumer
+  "Start a poll-only consumer. It uses no listener and no LISTEN
+  connection, and picks up new records every `:poll-ms`, so lower
+  `:poll-ms` to suit the latency you need.
+
+  Takes the same arguments and options as `start-listening-consumer`,
+  minus the listener."
+  ^Consumer
   [config selection handler & {:as opts}]
-  (consumer/start-consumer config selection handler opts))
+  (consumer/start-poll-only-consumer config selection handler opts))
 
 (defn ensure-subscription
   "Ensure a subscription exists for the given topic and group. If no subscription

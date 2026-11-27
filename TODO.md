@@ -103,10 +103,11 @@ heavy load it's a hot row churning dead tuples. Consider tuning
 trade-off with `:max-records`.
 
 ### Two dedicated connections per consumer
-Many topics × groups will exhaust `max_connections`, and LISTEN doesn't
-work through PgBouncer in transaction mode. A shared per-process
-listener connection that fans notifications out to consumers (and a
-shared fetch pool) would cut this substantially.
+A shared listener (`start-listener`) now covers the LISTEN side. Each
+consumer still opens its own fetch connection (or pool) via
+`connect-config`; letting consumers share a pool would bound the total.
+Note that `:tx-wrap` holds a pooled connection for the duration of the
+handler, so the pool size bounds concurrent tx-wrap handlers.
 
 ## Kafka parity (document as non-goals, or consider)
 - Partitions / scale-out within a single group.

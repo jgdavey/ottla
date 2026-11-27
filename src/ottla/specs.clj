@@ -3,6 +3,7 @@
   (:require [clojure.spec.alpha :as s]
             [clojure.spec.gen.alpha :as gen]
             [ottla.core :as ottla]
+            [ottla.listener :as listener]
             [ottla.postgresql :as postgres]))
 
 (set! *warn-on-reflection* true)
@@ -154,19 +155,43 @@
 (s/def :ottla.consumer/deserialize-value serialize-spec)
 (s/def :ottla.consumer/xform idfn)
 (s/def :ottla.consumer/exception-handler idfn)
+(s/def :ottla.consumer/scheduler #(instance? java.util.concurrent.ScheduledExecutorService %))
+(s/def :ottla.listener/executor #(instance? java.util.concurrent.ExecutorService %))
 
-(def ^:private consumer-opt-keys
+(def ^:private shared-consumer-opt-keys
   [:ottla.consumer/poll-ms
    :ottla.consumer/await-close-ms
-   :ottla.consumer/listen-ms
-   :ottla.consumer/listen-min-ms
-   :ottla.consumer/listen-max-ms
-   :ottla.consumer/reconnect-ms
    :ottla.consumer/max-records
    :ottla.consumer/deserialize-key
    :ottla.consumer/deserialize-value
    :ottla.consumer/xform
+   :ottla.consumer/exception-handler
+   :ottla.consumer/scheduler])
+
+(def ^:private consumer-opt-keys
+  (into shared-consumer-opt-keys
+        [:ottla.consumer/listen-ms
+         :ottla.consumer/listen-min-ms
+         :ottla.consumer/listen-max-ms
+         :ottla.consumer/reconnect-ms]))
+
+(def ^:private listener-opt-keys
+  [:ottla.config/conn-map
+   :ottla.listener/executor
+   :ottla.consumer/listen-min-ms
+   :ottla.consumer/listen-max-ms
+   :ottla.consumer/reconnect-ms
    :ottla.consumer/exception-handler])
+
+(eval
+ `(s/def :ottla/listener-opts
+    (s/alt
+     :kwargs (s/keys* :opt-un ~listener-opt-keys)
+     :map (s/keys :opt-un ~listener-opt-keys))))
+
+(s/fdef ottla/start-listener
+  :args (s/cat :config :ottla/config
+               :opts :ottla/listener-opts))
 
 (eval
  `(s/def :ottla/consumer-opts
@@ -174,11 +199,36 @@
      :kwargs (s/keys* :opt-un ~consumer-opt-keys)
      :map (s/keys :opt-un ~consumer-opt-keys))))
 
+(s/fdef ottla/start-standalone-consumer
+  :args (s/cat :config :ottla/config
+               :selection :ottla/selection
+               :handler fn?
+               :opts :ottla/consumer-opts))
+
 (s/fdef ottla/start-consumer
   :args (s/cat :config :ottla/config
                :selection :ottla/selection
                :handler fn?
                :opts :ottla/consumer-opts))
+
+(eval
+ `(s/def :ottla/shared-consumer-opts
+    (s/alt
+     :kwargs (s/keys* :opt-un ~shared-consumer-opt-keys)
+     :map (s/keys :opt-un ~shared-consumer-opt-keys))))
+
+(s/fdef ottla/start-listening-consumer
+  :args (s/cat :config :ottla/config
+               :listener listener/listener?
+               :selection :ottla/selection
+               :handler fn?
+               :opts :ottla/shared-consumer-opts))
+
+(s/fdef ottla/start-poll-only-consumer
+  :args (s/cat :config :ottla/config
+               :selection :ottla/selection
+               :handler fn?
+               :opts :ottla/shared-consumer-opts))
 
 (s/fdef ottla/commit-offset!
   :args (s/cat :config :ottla/config

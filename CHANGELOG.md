@@ -7,7 +7,12 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ### Added
 
-* `start-listener`: a LISTEN connection that many consumers can share. Pass it to `start-consumer` as `:listener`.
+* `start-listener`: a LISTEN connection that many consumers can share.
+* `start-standalone-consumer`: start a consumer with a listener of its own. `start-consumer` is an alias for it.
+* `start-listening-consumer`: start a consumer on a shared listener.
+* `start-poll-only-consumer`: start a poll-only consumer, with no LISTEN connection.
+* Consumer option `:scheduler`: poll on a `ScheduledExecutorService` you supply (and that ottla won't shut down).
+* `start-listener` option `:executor`: run the listener on an `ExecutorService` you supply (and that ottla won't shut down).
 * `append!` and `append-one!` accept a topic map (as returned by `add-topic!`, `ensure-topic`, or `list-topics`) in place of a topic name, skipping the per-call topic lookup.
 
 ### Fixed
@@ -16,6 +21,7 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ### Changed
 
+* `start-consumer` no longer waits for its listener to be listening before returning. Instead, a consumer fetches when its listener starts (or resumes) listening on its topic, so records appended in between aren't missed.
 * README: corrected the delivery guarantees. The default `:auto` commit mode is at-most-once (the offset is committed before the handler runs), not at-least-once as previously documented. Added guidance on choosing between `:auto`, `:tx-wrap`, and `:manual`.
 * Appends to the same topic now block each other until the appending transaction ends. Run `init!` after upgrading to add the trigger to existing topics.
 

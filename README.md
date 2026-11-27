@@ -299,10 +299,59 @@ call `reset-consumer-offset!` before starting the consumer.
   (Thread/sleep 5000))
 ```
 
-A Consumer maintains 2 database connections: one solely for
-listening for real-time notifications from the database, and one for
-periodic fetching of records. This latter connection can be reused in
-handlers.
+By default, a Consumer maintains 2 database connections: one solely
+for listening for real-time notifications from the database, and one
+for fetching records. This latter connection can be reused in
+handlers. It also runs 3 threads: a listener, a scheduler (for
+polling), and a worker (for the handler).
+
+#### Sharing listeners and schedulers
+
+Many consumers in one process can share a single LISTEN connection.
+Start a listener with `start-listener` and pass it to
+`start-listening-consumer`:
+
+```clojure
+(with-open [listener (ottla/start-listener config)]
+  (let [orders (ottla/start-listening-consumer config listener {:topic "orders"} handle-order)
+        audit  (ottla/start-listening-consumer config listener {:topic "orders" :group "audit"} audit)
+        emails (ottla/start-listening-consumer config listener {:topic "emails"} send-email)]
+    ,,,))
+```
+
+Close the listener after the consumers that use it. The listener's
+`:conn-map` option can point it at a different server than the
+config's, e.g. straight at Postgres while fetches go through PgBouncer
+in transaction mode, where LISTEN doesn't work.
+
+For a poll-only consumer, use `start-poll-only-consumer`. It uses no LISTEN
+connection, and picks up new records every `:poll-ms`, so lower
+`:poll-ms` to suit the latency you need:
+
+```clojure
+(ottla/start-poll-only-consumer config {:topic "reports"} handler {:poll-ms 1000})
+```
+
+A consumer polls on a `ScheduledExecutorService`. By default each
+consumer creates a single-threaded one, but you can pass your own as
+`:scheduler`, to share it across consumers or to control its threads.
+
+A listener runs as one long-lived task on an `ExecutorService`,
+occupying one of its threads for as long as the listener is open. By
+default each listener creates a single-threaded one, but you can pass
+your own as `:executor`. Make sure it has a thread to spare: an
+unbounded pool or a virtual-thread executor works, but don't give the
+listener a fixed pool sized for other work.
+
+Ottla never shuts down an executor or scheduler you pass in.
+
+```clojure
+(def scheduler (java.util.concurrent.Executors/newScheduledThreadPool 1))
+(def listener (ottla/start-listener config {:executor (java.util.concurrent.Executors/newVirtualThreadPerTaskExecutor)}))
+
+(ottla/start-listening-consumer config listener {:topic "orders"} handler
+                                    {:scheduler scheduler})
+```
 
 #### Consumer groups
 
@@ -326,12 +375,8 @@ The options arg accepts the following keys:
 - `:poll-ms` - how often to poll the database for new records on the
   topic. This is primarily used as a fallback in case of LISTEN/NOTIFY
   misses. (default 15000)
-- `:listen-min-ms` - minimum delay between checks of the LISTEN connection
-  for notifications, used right after activity. (default 2)
-- `:listen-max-ms` - maximum delay between LISTEN checks. While idle, the
-  delay doubles from `:listen-min-ms` up to this value, so it bounds the
-  latency of the first record after a quiet period. (default 250)
-- `:listen-ms` - alias for `:listen-max-ms`
+- `:scheduler` - a `ScheduledExecutorService` to run polling on.
+  (default: a new single-threaded one)
 - `:await-close-ms` - when closing the Consumer, how long to wait for
   all threads to completely finish their work before shutting it down
   forcibly.
@@ -345,6 +390,19 @@ The options arg accepts the following keys:
   - `:auto` (default) — commits the offset when the batch is fetched, *before* calling the handler; a batch whose handler throws is not redelivered
   - `:tx-wrap` — fetches the batch, runs the handler, and commits the offset in a single transaction; the offset only advances if the handler returns without throwing
   - `:manual` — never commits automatically; use `commit-offset!` in your handler
+
+`start-standalone-consumer` (and its alias `start-consumer`) also
+accepts these options, which configure the
+consumer's own listener (pass them to `start-listener` for a shared one):
+
+- `:listen-min-ms` - minimum delay between checks of the LISTEN connection
+  for notifications, used right after activity. (default 2)
+- `:listen-max-ms` - maximum delay between LISTEN checks. While idle, the
+  delay doubles from `:listen-min-ms` up to this value, so it bounds the
+  latency of the first record after a quiet period. (default 250)
+- `:listen-ms` - alias for `:listen-max-ms`
+- `:reconnect-ms` - how long to wait before reconnecting the listener
+  after a disconnect. (default 2000)
 
 Uncaught exceptions thrown either in the handler, any deserializer, or
 from fetching will be caught and fed to the `exception-handler`, which
