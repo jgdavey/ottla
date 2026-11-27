@@ -21,7 +21,9 @@
     the notification payload parsed as a long (nil if it isn't one).
     `(wake-fn nil)` is also called whenever the listener starts listening
     on the channel (initially and after a reconnect), since notifications
-    sent before then are lost. Returns a Closeable that unsubscribes."))
+    sent before then are lost. Returns a `Subscription`: close it to
+    unsubscribe, and see its `status` for whether the listener is currently
+    LISTENing on its channel."))
 
 (defn default-exception-handler
   [^Exception e]
@@ -103,6 +105,29 @@
         (when continue?
           (recur (inc reconnects)))))))
 
+(deftype Subscription [state channel id closed?]
+  p/IStatus
+  (status [_]
+    (let [closed? @closed?]
+      {:state (if closed? :terminated :running)
+       :channel channel
+       ;; The listener clears :channels whenever it disconnects
+       :listening? (and (not closed?)
+                        (contains? (:channels @state) channel))}))
+
+  Closeable
+  (close [_]
+    (when (compare-and-set! closed? false true)
+      (swap! state (fn [s]
+                     (let [s (update-in s [:subs channel] dissoc id)]
+                       (if (empty? (get-in s [:subs channel]))
+                         (update s :subs dissoc channel)
+                         s))))))
+
+  Object
+  (toString [this]
+    (str "#Subscription" (pr-str (p/status this)))))
+
 (defrecord Listener [state ^CountDownLatch terminated conn-map listen-min-ms listen-max-ms
                      reconnect-ms exception-handler ^ExecutorService executor close-executor?
                      await-close-ms]
@@ -110,13 +135,7 @@
   (subscribe [_ channel wake-fn]
     (let [id (Object.)]
       (swap! state update-in [:subs channel] assoc id wake-fn)
-      (reify Closeable
-        (close [_]
-          (swap! state (fn [s]
-                         (let [s (update-in s [:subs channel] dissoc id)]
-                           (if (empty? (get-in s [:subs channel]))
-                             (update s :subs dissoc channel)
-                             s))))))))
+      (Subscription. state channel id (atom false))))
 
   p/IShutdown
   (graceful-shutdown [_]

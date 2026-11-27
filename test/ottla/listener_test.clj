@@ -3,6 +3,7 @@
             [ottla.test-helpers :as th :refer [*config*]]
             [ottla.core :as ottla]
             [ottla.consumer :as consumer]
+            [ottla.listener :as listener]
             [ottla.protocols :as p]
             [pg.core :as pg])
   (:import [java.util.concurrent Executors ExecutorService ScheduledExecutorService]))
@@ -59,7 +60,8 @@
           (append! "aa" "a2")
           (is (eventually 2000 #(= ["a1" "a2"] @aa-2)))
           (is (= ["a1"] @aa-1)))
-        (is (= :running (:state (consumer/status c-bb))))))))
+        (is (= :running (:state (consumer/status c-bb))))
+        (is (:listening? (consumer/status c-bb)) "a consumer on a shared listener is listening")))))
 
 (deftest poll-only-consumer-test
   (text-topic! "polled")
@@ -69,7 +71,8 @@
       (append! "polled" "p1")
       (is (eventually 2000 #(= ["p1"] @seen)))
       (append! "polled" "p2")
-      (is (eventually 2000 #(= ["p1" "p2"] @seen))))))
+      (is (eventually 2000 #(= ["p1" "p2"] @seen)))
+      (is (false? (:listening? (consumer/status _c)))))))
 
 (deftest shared-scheduler-test
   (text-topic! "sched")
@@ -130,6 +133,7 @@
       (is (eventually 2000 #(= ["f1"] @seen)))
       (let [[{:keys [pid]}] (backends)]
         (is pid "the listener connection is visible")
+        (is (:listening? (consumer/status _c)))
         (pg/execute th/*conn* "select pg_terminate_backend($1)" {:params [pid]})
         ;; Appended while the listener is down; the notification is lost,
         ;; so this arrives through the wake-up after re-LISTENing.
@@ -139,6 +143,7 @@
                                 (and new-pid (not= pid new-pid))))
             "the listener reconnected")
         (is (pos? (:reconnects (p/status listener))))
+        (is (eventually 2000 #(:listening? (consumer/status _c))) "listening again after reconnecting")
         (append! "flaky" "f3")
         (is (eventually 2000 #(= ["f1" "f2" "f3"] @seen)))))))
 
@@ -157,3 +162,15 @@
         (finally
           (deliver release true)
           (.shutdownNow executor))))))
+
+(deftest subscription-test
+  (with-open [l (ottla/start-listener *config*)]
+    (let [sub (listener/subscribe l "subbed" (fn [_]))]
+      (is (eventually 2000 #(:listening? (p/status sub))))
+      (is (= {:state :running :channel "subbed" :listening? true} (p/status sub)))
+      (is (= (str "#Subscription" (pr-str (p/status sub))) (str sub)))
+      (.close ^java.io.Closeable sub)
+      (.close ^java.io.Closeable sub)
+      (is (= {:state :terminated :channel "subbed" :listening? false} (p/status sub)))
+      (is (eventually 2000 #(empty? (:channels (p/status l))))
+          "the listener UNLISTENs once the last subscription closes"))))

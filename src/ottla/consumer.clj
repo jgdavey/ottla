@@ -46,7 +46,8 @@
 
   p/IStatus
   (status [_]
-    (p/status worker))
+    (assoc (p/status worker)
+           :listening? (boolean (some-> subscription p/status :listening?))))
 
   Closeable
   (close [this]

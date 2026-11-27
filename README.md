@@ -322,8 +322,10 @@ Start a listener with `start-listener` and pass it to
 Close the listener after the consumers that use it. For health
 checks, `(ottla.protocols/status listener)` reports whether it is
 `:connected?`, the `:channels` it is LISTENing on, and its
-`:reconnects`. The listener's `:conn-map` option can point it at a
-different server than the config's, e.g. straight at Postgres while
+`:reconnects`. A consumer's status reports `:listening?`: whether it's
+currently getting real-time delivery, or only polling (e.g. while its
+listener reconnects). The listener's `:conn-map` option can point it at
+a different server than the config's, e.g. straight at Postgres while
 fetches go through PgBouncer in transaction mode, where LISTEN doesn't
 work.
 

@@ -14,6 +14,10 @@
     "A map with `:state`: `:running`, `:shutdown` (stopping), or
     `:terminated` (stopped). The other keys depend on the component:
       - consumers and workers: `:topic`, `:group`, `:record-count`, and
-        `:last-processed-at`
+        `:last-processed-at`. Consumers also report `:listening?`: whether
+        their listener is currently LISTENing on their topic, i.e. getting
+        real-time delivery rather than only polling (always false for a
+        poll-only consumer)
       - listeners: `:connected?`, `:channels` (the set of channels it's
-        LISTENing on), and `:reconnects` (reconnect attempts so far)"))
+        LISTENing on), and `:reconnects` (reconnect attempts so far)
+      - listener subscriptions: `:channel` and `:listening?`"))

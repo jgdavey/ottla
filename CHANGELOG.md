@@ -7,6 +7,7 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ### Added
 
+* Consumer `status` includes `:listening?`: whether the consumer's listener is currently LISTENing on its topic (always false for poll-only consumers).
 * `start-listener`: a LISTEN connection that many consumers can share. Like consumers, listeners support `status` (`:state`, `:connected?`, `:channels`, `:reconnects`), `graceful-shutdown`, and `shutdown-await`.
 * `start-standalone-consumer`: start a consumer with a listener of its own. `start-consumer` is an alias for it.
 * `start-listening-consumer`: start a consumer on a shared listener.
