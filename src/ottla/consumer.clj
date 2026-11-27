@@ -118,6 +118,8 @@
                        ;; :listen-ms is an alias for :listen-max-ms
                        :listen-max-ms (or listen-max-ms listen-ms 250)
                        :reconnect-ms reconnect-ms
+                       ;; Like the worker, connect from the option if given
+                       :conn-map (:conn-map opts)
                        :await-close-ms await-close-ms
                        :exception-handler exception-handler})]
     (try

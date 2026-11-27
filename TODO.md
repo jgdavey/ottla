@@ -102,13 +102,6 @@ heavy load it's a hot row churning dead tuples. Consider tuning
 `fillfactor` on `subs` (to enable HOT updates), and document the
 trade-off with `:max-records`.
 
-### Two dedicated connections per consumer
-A shared listener (`start-listener`) now covers the LISTEN side. Each
-consumer still opens its own fetch connection (or pool) via
-`connect-config`; letting consumers share a pool would bound the total.
-Note that `:tx-wrap` holds a pooled connection for the duration of the
-handler, so the pool size bounds concurrent tx-wrap handlers.
-
 ## Kafka parity (document as non-goals, or consider)
 - Partitions / scale-out within a single group.
 - Log compaction by key.

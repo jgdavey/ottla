@@ -180,8 +180,8 @@
 
 (defn start-standalone-consumer
   "Start a standalone consumer. The consumer runs its handler on a worker
-  thread of its own, uses a database connection (or pool) for fetching and
-  committing, and starts a listener of its own, with its own LISTEN
+  thread of its own, keeps a database connection of its own for fetching
+  and committing, and starts a listener of its own, with its own LISTEN
   connection, to learn about new records as they're appended.
 
   To share one listener across many consumers, use
@@ -192,6 +192,8 @@
   automatically at startup with the cursor set to 0 (reads from the
   beginning of the topic).
 
+    - `config` a config map. See `start-listening-consumer` for how the
+      consumer connects; its listener connects the same way.
     - `selection` a topic (string) or a map:
        - `:topic`        (string) name of topic to listen to
        - `:group`        (string) name of listening group (default: \"default\")
@@ -203,6 +205,8 @@
       - `:listen-max-ms`     (int) max delay between LISTEN checks; the delay doubles while idle up to this (default 250)
       - `:listen-ms`         (int) alias for `:listen-max-ms`
       - `:reconnect-ms`      (int) how long to wait before reconnecting the listener after a disconnect (default 2000)
+      `:conn-map` applies to the listener as well as to the consumer's own
+      connection.
 
   The `:exception-handler` also handles exceptions raised in the listener."
   ^Consumer
@@ -222,9 +226,13 @@
   the consumers that use it.
 
   As with `start-standalone-consumer`, the consumer runs its handler on a worker
-  thread of its own, uses a database connection (or pool) for fetching and
-  committing, and creates its subscription if it doesn't exist yet.
+  thread of its own, keeps a database connection of its own for fetching
+  and committing, and creates its subscription if it doesn't exist yet.
 
+    - `config` a config map. The consumer connects from its `:conn-map`
+      (or the `:conn-map` option), and closes that connection on close. It
+      ignores the config's `:conn`, so a config with a pool in `:conn` for
+      producers can be passed to consumers as-is.
     - `listener`  a listener from `start-listener`
     - `selection` a topic (string) or a map:
        - `:topic`        (string) name of topic to listen to
@@ -243,6 +251,8 @@
       - `:deserialize-key`   Key deserializer. Keyword or function
       - `:deserialize-value` Value deserializer. Keyword or function
       - `:max-records`       (int) max records fetched per batch (default 100)
+      - `:conn-map`          a pg2 connection map for the consumer's
+                             connection, in place of the config's
 
   Deserializers do the opposite of serializers, turning a serialized
   value into a deserialized one. The same built-ins are available as

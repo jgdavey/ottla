@@ -50,6 +50,46 @@
     (is (= [{:meta nil :key 1 :value 42 :topic topic}]
            (mapv #(dissoc % :eid :timestamp) @records)))))
 
+(deftest test-consumers-ignore-the-configs-conn
+  (let [topic "config_pool"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        pool (pg/pool (assoc th/conn-params :pool-min-size 1 :pool-max-size 2))
+        ;; One config for producers and consumers
+        config (assoc (dissoc *config* :conn) :conn pool)
+        records (atom [])
+        ex (atom [])]
+    (try
+      (with-open [_c (ottla/start-poll-only-consumer config topic
+                                                     (fn [cfg recs]
+                                                       (is (not (pg/pool? (:conn cfg)))
+                                                           "the handler gets the consumer's own connection")
+                                                       (swap! records into recs))
+                                                     {:poll-ms 20 :exception-handler #(swap! ex conj %)})]
+        (is (= 0 (.usedCount pool)) "the consumer doesn't borrow from the config's pool")
+        (ottla/append! config topic [{:key "k" :value "one"}])
+        (loop [i 0]
+          (when (and (empty? @records) (< i 100))
+            (Thread/sleep 10)
+            (recur (inc i)))))
+      (is (= ["one"] (mapv :value @records)))
+      (is (= 1 (-> (pg/execute pool "select 1 as one") first :one))
+          "closing the consumer leaves the config's pool open")
+      (is (= [] (mapv Throwable->map @ex)))
+      (finally
+        (pg/close pool)))))
+
+(deftest test-consumer-conn-map-option
+  (let [topic "consumer_conn_map"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        app-name "ottla-consumer-conn-map-test"
+        backends #(pg/execute th/*conn*
+                              "select pid from pg_stat_activity where application_name = $1"
+                              {:params [app-name]})]
+    (with-open [_c (ottla/start-consumer (dissoc *config* :conn) topic (fn [_ _])
+                                         {:conn-map (assoc th/conn-params :pg-params {"application_name" app-name})})]
+      (is (= 2 (count (backends))) "the worker and its own listener both connect from the option"))
+    (is (empty? (backends)) "and close those connections when the consumer closes")))
+
 (deftest test-json-serde
   (let [topic "so_json"
         _ (ottla/add-topic! *config* topic)

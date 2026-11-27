@@ -108,9 +108,13 @@
   "Connect, ensure the subscription for `selection` exists, and start a
   worker that runs `handler` on its records.
 
+  The worker keeps a connection of its own, opened from the `:conn-map`
+  option, or the config's `:conn-map` (never its `:conn`), and closes it
+  on shutdown.
+
   Options are the consumer's fetch and handle options (`:deserialize-key`,
   `:deserialize-value`, `:xform`, `:max-records`, `:exception-handler`,
-  `:await-close-ms`), plus:
+  `:await-close-ms`, `:conn-map`), plus:
     - `:on-shutdown` (fn []) called after the worker shuts itself down
       because the exception handler returned `:ottla/shutdown`
     - `:thread-name` names the worker's thread"
@@ -125,10 +129,12 @@
          max-records 100
          on-shutdown (fn [])
          thread-name "ottla-worker"}
+    worker-conn-map :conn-map
     :as opts}]
-  (assert (map? conn-map) "conn-map must be a connection map")
+  (assert (map? (or worker-conn-map conn-map)) "conn-map must be a connection map")
   (assert (string? topic) "topic is required")
-  (let [{:keys [conn] :as config} (postgres/connect-config config)]
+  (let [conn (pg/connect (or worker-conn-map conn-map))
+        config (assoc config :conn conn)]
     (try
       (let [xf (comp (postgres/deserializer-xf config topic opts) xform)
             selection (assoc (postgres/normalize-selection basic-selection) :xf xf :limit max-records)

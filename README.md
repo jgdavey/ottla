@@ -386,6 +386,8 @@ The options arg accepts the following keys:
   all threads to completely finish their work before shutting it down
   forcibly.
 - `:max-records` - maximum number of records to fetch per batch (default 100)
+- `:conn-map` - a connection map for the consumer's own connection, in
+  place of the config's `:conn-map`
 - `:deserialize-key` - a deserializer for the record keys
 - `:deserialize-value` - a deserializer for the record values
 - `:exception-handler` - a function that will receive any uncaught
@@ -408,6 +410,8 @@ consumer's own listener (pass them to `start-listener` for a shared one):
 - `:listen-ms` - alias for `:listen-max-ms`
 - `:reconnect-ms` - how long to wait before reconnecting the listener
   after a disconnect. (default 2000)
+
+Its `:conn-map` option applies to its listener too.
 
 Uncaught exceptions thrown either in the handler, any deserializer, or
 from fetching will be caught and fed to the `exception-handler`, which
@@ -563,3 +567,89 @@ Every topic appears in the result, even those with no subscribers:
 The subscription maps inside `:subscriptions` carry the same keys as
 `list-subscriptions` entries, minus `:topic` (which is on the outer
 map).
+
+## Best practices
+
+### Producers
+
+#### Batch appends
+
+Prefer one `append!` with many records over many `append-one!` calls.
+Each call is one `INSERT` in one transaction, and the costs that limit
+producer throughput are paid per transaction, not per record:
+
+- the topic's advisory lock (see [Concurrent producers and
+  ordering](#concurrent-producers-and-ordering)) is taken once per
+  transaction, so other producers on the topic wait once rather than
+  once per record
+- the NOTIFY trigger fires once per statement, and Postgres serializes
+  the commits of all notifying transactions database-wide, so
+  high-rate single-record appends hit that ceiling quickly
+
+```clojure
+;; Slower: one transaction, lock, and NOTIFY per record
+(doseq [e events]
+  (ottla/append-one! config "events" e {:serialize-value :json}))
+
+;; Faster: one of each for the whole batch
+(ottla/append! config "events" events {:serialize-value :json})
+```
+
+#### Keep a connection (or pool) in the producer's config
+
+Without a `:conn`, every append opens and closes a new connection. For
+a long-lived producer, put a pg2 pool in the config, and pass a topic
+map rather than a name to skip the topic lookup on each append:
+
+```clojure
+(require '[pg.core :as pg])
+
+(def config
+  (let [config (ottla/make-config conn-map)]
+    (assoc config :conn (pg/pool (:conn-map config)))))
+
+(def events (ottla/ensure-topic config "events" {:key-type :text :value-type :jsonb}))
+
+(ottla/append! config events records {:serialize-value :json})
+
+;; on shutdown
+(.close (:conn config))
+```
+
+### Consumers
+
+#### Each consumer has a connection of its own
+
+A consumer opens its own connection from the config's `:conn-map` (or
+its `:conn-map` option), and keeps it until it closes. It fetches and
+runs its handler on that connection. The handler receives that
+connection in its `config`, so use it rather than opening another.
+
+Consumers ignore the config's `:conn`. You can put a pool in `:conn`
+for producers (see [Keep a connection (or pool) in the producer's
+config](#keep-a-connection-or-pool-in-the-producers-config)) and pass
+the same config to consumers.
+
+#### Share one listener per process
+
+A standalone consumer (`start-consumer`) opens a LISTEN connection of
+its own as well. With more than one consumer in a process, start one
+listener and pass it to `start-listening-consumer` instead (see
+[Sharing listeners and schedulers](#sharing-listeners-and-schedulers)).
+Only one LISTEN connection is needed however many topics and groups
+you consume.
+
+#### Budget connections
+
+To budget connections against the server's `max_connections`, count:
+
+- one per consumer, in every process
+- one per listener
+- what the producers' pools need
+
+Leave room for everything else that connects. For example, ten
+standalone consumers use 20 connections, while ten listening consumers
+sharing one listener use 11.
+
+With `:tx-wrap`, the handler runs inside the fetch transaction, so
+keep handlers short: a long-running transaction holds back vacuum.
