@@ -89,6 +89,56 @@
                                          {:conn-map (assoc th/conn-params :pg-params {"application_name" app-name})})]
       (is (= 2 (count (backends))) "the worker and its own listener both connect from the option"))
     (is (empty? (backends)) "and close those connections when the consumer closes")))
+(deftest test-offset-fns-default-the-group
+  (let [topic "offset_default_group"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        _ (ottla/ensure-subscription *config* topic)
+        cursor #(->> (ottla/list-subscriptions *config*)
+                     (filter (comp #{topic} :topic))
+                     first
+                     :offset)]
+    (ottla/append! *config* topic [{:key "k" :value "a"} {:key "k" :value "b"}])
+    (is (true? (ottla/commit-offset! *config* topic {:eid 2})))
+    (is (= 2 (cursor)))
+    (is (true? (ottla/reset-consumer-offset! *config* {:topic topic} 1)))
+    (is (= 1 (cursor)))))
+
+(deftest test-manual-full-batch-without-commit-does-not-refetch
+  (let [topic "manual_no_commit"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        calls (atom 0)
+        ex (atom [])]
+    (ottla/append! *config* topic (for [i (range 5)] {:key "k" :value (str i)}))
+    (with-open [_consumer (ottla/start-poll-only-consumer (dissoc *config* :conn)
+                                                          {:topic topic :commit-mode :manual}
+                                                          (fn [_ _] (swap! calls inc))
+                                                          {:max-records 2
+                                                           :exception-handler #(swap! ex conj %)})]
+      (Thread/sleep 300))
+    (is (= 1 @calls) "a full batch the handler didn't commit isn't fetched again")
+    (is (= [] (mapv Throwable->map @ex)))))
+
+(deftest test-manual-full-batches-with-commits-drain
+  (let [topic "manual_commit"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        selection {:topic topic :commit-mode :manual}
+        records (atom [])
+        ex (atom [])]
+    (ottla/append! *config* topic (for [i (range 5)] {:key "k" :value (str i)}))
+    (with-open [_consumer (ottla/start-poll-only-consumer (dissoc *config* :conn)
+                                                          selection
+                                                          (fn [config recs]
+                                                            (swap! records into recs)
+                                                            (ottla/commit-offset! config selection (peek recs)))
+                                                          {:max-records 2
+                                                           :exception-handler #(swap! ex conj %)})]
+      (loop [i 0]
+        (when (and (< (count @records) 5) (< i 50))
+          (Thread/sleep 10)
+          (recur (inc i)))))
+    (is (= ["0" "1" "2" "3" "4"] (mapv :value @records))
+        "full batches that were committed are followed straight away by the next")
+    (is (= [] (mapv Throwable->map @ex)))))
 
 (deftest test-json-serde
   (let [topic "so_json"

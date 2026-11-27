@@ -557,6 +557,17 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s()")
                                       [:= :group_id group]
                                       [:< :cursor cursor]]}))))
 
+(defn fetch-cursor
+  "The cursor of the subscription for topic/group, or nil if there is none."
+  [{:keys [conn schema]} {:keys [topic group]}]
+  (pg/with-connection [conn conn]
+    (-> (honey/execute conn {:select [:cursor]
+                             :from [(keyword schema "subs")]
+                             :where [:and [:= :topic topic]
+                                     [:= :group_id group]]})
+        first
+        :cursor)))
+
 (defn reset-offset!
   [{:keys [conn schema]} {:keys [topic group]} cursor]
   (= 1 (:updated

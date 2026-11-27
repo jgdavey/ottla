@@ -6,7 +6,8 @@
 
   Wake-ups coalesce: at most one is queued behind the batch in progress,
   and a newer one replaces it. A batch that comes back full queues another
-  fetch straight away, since there are likely more records."
+  fetch straight away, since there are likely more records; in `:manual`
+  commit mode, only if the handler committed some of it."
   (:require [ottla.postgresql :as postgres]
             [ottla.protocols :as p]
             [ottla.threads :as threads]
@@ -45,15 +46,32 @@
      (do ~@body)))
 
 (defn- fetch-and-handle
-  [{:keys [conn] :as config} {:keys [commit-mode] :as selection} handler]
+  "Fetch a batch and run `handler` on it. Returns whether to attempt to
+  fetch more: whether to fetch again straight away, because the batch
+  came back full and the group's cursor moved past its start. The
+  cursor always moves in `:auto` and `:tx-wrap`; in `:manual` it moves
+  only if the handler committed, and fetching again otherwise would
+  return the same batch."
+  [{:keys [conn] :as config} {:keys [commit-mode limit] :as selection} handler stats]
   (pg/with-connection
-   [conn conn]
-   (with-commit-mode [conn commit-mode]
-     (let [config (assoc config :conn conn)
-           records (postgres/fetch-records* config selection)]
-       (when (seq records)
-         (handler config records))
-       (count records)))))
+    [conn conn]
+    (let [records (with-commit-mode [conn commit-mode]
+                    (let [config (assoc config :conn conn)
+                          records (postgres/fetch-records* config selection)]
+                      (when (seq records)
+                        (handler config records))
+                      records))
+          n (count records)]
+      (when (pos? n)
+        (swap! stats (fn [s]
+                       (-> s
+                           (update :record-count + n)
+                           (assoc :last-processed-at (Instant/now))))))
+      (and (= limit n)
+           (if (= :manual commit-mode)
+             (let [cursor (postgres/fetch-cursor (assoc config :conn conn) selection)]
+               (and cursor (<= (:eid (first records)) cursor)))
+             true)))))
 
 (deftype Worker [^ExecutorService executor
                  ^AutoCloseable conn
@@ -148,15 +166,9 @@
                          (.execute executor
                                    (fn* []
                                         (try
-                                          (let [n (fetch-and-handle config (assoc selection :max max-eid) handler)]
-                                            (when (pos? n)
-                                              (swap! stats (fn [s]
-                                                             (-> s
-                                                                 (update :record-count + n)
-                                                                 (assoc :last-processed-at (Instant/now))))))
-                                            (when (= max-records n)
-                                              ;; Likely more records: fetch again straight away
-                                              (wake-fn max-eid)))
+                                          (when (fetch-and-handle config (assoc selection :max max-eid) handler stats)
+                                            ;; Likely more records: fetch again straight away
+                                            (wake-fn max-eid))
                                           (catch Exception ex
                                             (when (= :ottla/shutdown (exception-handler ex))
                                               (.shutdown executor)
