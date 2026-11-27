@@ -152,6 +152,10 @@
   single database connection. Pass it to `start-listening-consumer`.
   The listener is Closeable; close it after the consumers that use it.
 
+  Like a consumer, a listener implements `ottla.protocols/IShutdown` and
+  `ottla.protocols/IStatus`. Its status reports `:state`, `:connected?`,
+  `:channels`, and `:reconnects`.
+
   The listener runs as one long-lived task on an executor, which it
   occupies for as long as the listener is open.
 
@@ -169,6 +173,7 @@
       - `:listen-min-ms`     (int) min delay between checks, used right after activity (default 2)
       - `:listen-max-ms`     (int) max delay between checks; the delay doubles while idle up to this (default 250)
       - `:reconnect-ms`      (int) how long to wait before reconnecting after a disconnect (default 2000)
+      - `:await-close-ms`    (int) when closing, how long to wait for the listener's task to stop (default 1000)
       - `:exception-handler` (fn [e]) handle exceptions raised while waking consumers"
   [config & {:as opts}]
   (listener/start-listener config opts))

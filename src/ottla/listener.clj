@@ -7,10 +7,11 @@
   reconciles the LISTENed channels with the current subscriptions, then
   dispatches any pending notifications."
   (:require [clojure.tools.logging :as log]
+            [ottla.protocols :as p]
             [ottla.threads :as threads]
             [pg.core :as pg])
   (:import [java.io Closeable]
-           [java.util.concurrent ExecutorService Executors Future]))
+           [java.util.concurrent CountDownLatch ExecutorService Executors Future TimeUnit]))
 
 (set! *warn-on-reflection* true)
 
@@ -55,6 +56,7 @@
             added (remove listening wanted)]
         (doseq [ch added] (pg/listen conn ch))
         (doseq [ch (remove wanted listening)] (pg/unlisten conn ch))
+        (swap! state assoc :channels wanted)
         (doseq [ch added
                 f (vals (get subs ch))]
           (wake! exception-handler f nil))
@@ -78,12 +80,14 @@
     (when-not (stop? @state)
       (when (pos? reconnects)
         (log/warnf "Listener disconnected, reconnecting in %dms (%d previous attempts)"
-                   reconnect-ms reconnects))
+                   reconnect-ms reconnects)
+        (swap! state assoc :reconnects reconnects))
       (let [continue?
             (try
               (when (pos? reconnects)
                 (Thread/sleep (long reconnect-ms)))
               (with-open [conn ^java.lang.AutoCloseable (pg/connect conn-map)]
+                (swap! state assoc :connected? true)
                 (listen-loop! conn listener))
               (not (stop? @state))
               (catch InterruptedException _
@@ -93,12 +97,15 @@
                   false
                   (do
                     (log/error e "Error in listener")
-                    true))))]
+                    true)))
+              (finally
+                (swap! state assoc :connected? false :channels #{})))]
         (when continue?
           (recur (inc reconnects)))))))
 
-(defrecord Listener [state conn-map listen-min-ms listen-max-ms reconnect-ms
-                     exception-handler ^ExecutorService executor close-executor?]
+(defrecord Listener [state ^CountDownLatch terminated conn-map listen-min-ms listen-max-ms
+                     reconnect-ms exception-handler ^ExecutorService executor close-executor?
+                     await-close-ms]
   IListener
   (subscribe [_ channel wake-fn]
     (let [id (Object.)]
@@ -111,13 +118,46 @@
                              (update s :subs dissoc channel)
                              s))))))))
 
-  Closeable
-  (close [_]
-    (swap! state assoc :closed? true)
-    ;; Interrupt the loop's sleep; it closes its connection on the way out
+  p/IShutdown
+  (graceful-shutdown [_]
+    ;; There's no work in progress to drain: stop the loop, interrupting
+    ;; its sleep. It closes its connection on the way out.
+    (let [[old] (swap-vals! state (fn [s]
+                                    (cond-> (assoc s :closed? true)
+                                      (= :pending (:task s)) (assoc :task :skipped))))]
+      ;; A task that never started (e.g. queued on a busy executor) never will
+      (when (= :pending (:task old))
+        (.countDown terminated)))
     (some-> ^Future (:future @state) (.cancel true))
     (when close-executor?
-      (.shutdownNow executor))))
+      (.shutdown executor)))
+
+  (shutdown-await [this await-time-ms]
+    (p/graceful-shutdown this)
+    (try
+      (when-not (.await terminated await-time-ms TimeUnit/MILLISECONDS)
+        (log/warnf "Listener didn't stop within %dms" await-time-ms)
+        (when close-executor?
+          (.shutdownNow executor)))
+      (catch InterruptedException _
+        (when close-executor?
+          (.shutdownNow executor))
+        (.interrupt (Thread/currentThread)))))
+
+  p/IStatus
+  (status [_]
+    (let [{:keys [closed? connected? channels reconnects]} @state]
+      {:state (cond
+                (zero? (.getCount terminated)) :terminated
+                closed? :shutdown
+                :else :running)
+       :connected? connected?
+       :channels channels
+       :reconnects reconnects}))
+
+  Closeable
+  (close [this]
+    (p/shutdown-await this await-close-ms)))
 
 (defn listener? [x]
   (satisfies? IListener x))
@@ -128,11 +168,13 @@
   `:thread-name` (undocumented) names the thread of a listener-owned
   executor."
   [{:keys [conn-map]}
-   {:keys [executor listen-min-ms listen-max-ms reconnect-ms exception-handler thread-name]
+   {:keys [executor listen-min-ms listen-max-ms reconnect-ms exception-handler thread-name
+           await-close-ms]
     listen-conn-map :conn-map
     :or {listen-min-ms 2
          listen-max-ms 250
          reconnect-ms 2000
+         await-close-ms 1000
          exception-handler default-exception-handler
          thread-name "ottla-listener"}}]
   (let [conn-map (or listen-conn-map conn-map)
@@ -144,7 +186,14 @@
                                       (Executors/newSingleThreadExecutor
                                        (threads/thread-factory thread-name)))
         listener (map->Listener
-                  {:state (atom {:subs {} :closed? false})
+                  {:state (atom {:subs {}
+                                 :closed? false
+                                 ;; The loop task: :pending, :running, :done, or :skipped
+                                 :task :pending
+                                 :connected? false
+                                 :channels #{}
+                                 :reconnects 0})
+                   :terminated (CountDownLatch. 1)
                    :conn-map conn-map
                    ;; Never start above the ceiling (e.g. a small max means "fixed delay")
                    :listen-min-ms (min listen-min-ms listen-max-ms)
@@ -152,7 +201,18 @@
                    :reconnect-ms reconnect-ms
                    :exception-handler exception-handler
                    :executor executor
-                   :close-executor? close-executor?})]
-    (swap! (:state listener) assoc :future
-           (.submit executor ^Runnable (fn [] (run-listener! listener))))
+                   :close-executor? close-executor?
+                   :await-close-ms await-close-ms})
+        {:keys [state ^CountDownLatch terminated]} listener
+        task (fn []
+               ;; Unless shut down before it started
+               (when (= :pending (:task (first (swap-vals! state (fn [s]
+                                                                   (cond-> s
+                                                                     (= :pending (:task s)) (assoc :task :running)))))))
+                 (try
+                   (run-listener! listener)
+                   (finally
+                     (swap! state assoc :task :done)
+                     (.countDown terminated)))))]
+    (swap! state assoc :future (.submit executor ^Runnable task))
     listener))

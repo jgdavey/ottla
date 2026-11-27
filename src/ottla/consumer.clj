@@ -4,6 +4,7 @@
   either the consumer's own or shared with other consumers."
   (:require [ottla.postgresql :as postgres]
             [ottla.listener :as listener]
+            [ottla.protocols :as p]
             [ottla.threads :as threads]
             [ottla.worker :as worker])
   (:import [java.io Closeable]
@@ -18,46 +19,44 @@
 (defn- ->thread-prefix [{:keys [topic group]}]
   (str "ottla-" (postgres/normalize-identifier-name topic) "-" (postgres/normalize-identifier-name group)))
 
-(defprotocol IShutdown
-  (graceful-shutdown [_])
-  (shutdown-await [_ await-time-ms]))
-
-(defprotocol IConsumerStatus
-  (status [_]))
+;; Re-exported from ottla.protocols, where they're shared with the worker
+(def status p/status)
 
 (deftype Consumer [^Worker worker
                    ^ScheduledFuture poll-future
                    ^ScheduledExecutorService scheduler
                    own-scheduler?
                    ^Closeable subscription
-                   ^Closeable own-listener]
+                   own-listener]
 
-  IShutdown
+  p/IShutdown
   (graceful-shutdown [_]
     ;; Stop the wake-ups first, then the worker
     (.cancel poll-future false)
     (some-> subscription .close)
-    (some-> own-listener .close)
+    (some-> own-listener p/graceful-shutdown)
     (when own-scheduler?
       (.shutdownNow scheduler))
-    (worker/shutdown! worker))
+    (p/graceful-shutdown worker))
 
   (shutdown-await [this await-time-ms]
-    (graceful-shutdown this)
-    (worker/shutdown-await worker await-time-ms))
+    (p/graceful-shutdown this)
+    (p/shutdown-await worker await-time-ms)
+    (some-> own-listener (p/shutdown-await await-time-ms)))
 
-  IConsumerStatus
+  p/IStatus
   (status [_]
-    (worker/status worker))
+    (p/status worker))
 
   Closeable
   (close [this]
-    (graceful-shutdown this)
-    (.close worker))
+    (p/graceful-shutdown this)
+    (.close worker)
+    (some-> ^Closeable own-listener .close))
 
   Object
   (toString [this]
-    (let [{:keys [state topic group]} (status this)]
+    (let [{:keys [state topic group]} (p/status this)]
       (str "#Consumer" (pr-str {:state state :topic topic :group group})))))
 
 (def default-exception-handler worker/default-exception-handler)
@@ -79,7 +78,7 @@
                                             (assoc opts
                                                    :thread-name (str thread-prefix "-worker")
                                                    ;; The handler asked to shut down: stop the wake-ups too
-                                                   :on-shutdown #(graceful-shutdown @consumer)))
+                                                   :on-shutdown #(p/graceful-shutdown @consumer)))
         own-scheduler? (nil? scheduler)
         wake #(worker/wake! worker %)
         subscription (volatile! nil)]
@@ -104,8 +103,9 @@
   `ottla.core/start-standalone-consumer`."
   ^Consumer
   [config selection handler
-   {:keys [exception-handler listen-min-ms listen-max-ms listen-ms reconnect-ms]
+   {:keys [exception-handler listen-min-ms listen-max-ms listen-ms reconnect-ms await-close-ms]
     :or {listen-min-ms 2
+         await-close-ms 1000
          reconnect-ms 2000
          exception-handler default-exception-handler}
     :as opts}]
@@ -117,6 +117,7 @@
                        ;; :listen-ms is an alias for :listen-max-ms
                        :listen-max-ms (or listen-max-ms listen-ms 250)
                        :reconnect-ms reconnect-ms
+                       :await-close-ms await-close-ms
                        :exception-handler exception-handler})]
     (try
       (start* config selection handler own-listener own-listener opts)

@@ -319,10 +319,13 @@ Start a listener with `start-listener` and pass it to
     ,,,))
 ```
 
-Close the listener after the consumers that use it. The listener's
-`:conn-map` option can point it at a different server than the
-config's, e.g. straight at Postgres while fetches go through PgBouncer
-in transaction mode, where LISTEN doesn't work.
+Close the listener after the consumers that use it. For health
+checks, `(ottla.protocols/status listener)` reports whether it is
+`:connected?`, the `:channels` it is LISTENing on, and its
+`:reconnects`. The listener's `:conn-map` option can point it at a
+different server than the config's, e.g. straight at Postgres while
+fetches go through PgBouncer in transaction mode, where LISTEN doesn't
+work.
 
 For a poll-only consumer, use `start-poll-only-consumer`. It uses no LISTEN
 connection, and picks up new records every `:poll-ms`, so lower

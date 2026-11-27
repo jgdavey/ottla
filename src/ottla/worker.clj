@@ -8,6 +8,7 @@
   and a newer one replaces it. A batch that comes back full queues another
   fetch straight away, since there are likely more records."
   (:require [ottla.postgresql :as postgres]
+            [ottla.protocols :as p]
             [ottla.threads :as threads]
             [clojure.tools.logging :as log]
             [pg.core :as pg])
@@ -27,15 +28,11 @@
 (defprotocol IWorker
   (wake! [worker max-eid]
     "Queue a fetch of records up to `max-eid` (nil for no upper bound).
-    Does nothing once the worker is shut down.")
-  (shutdown! [worker]
-    "Stop accepting wake-ups. A batch in progress runs to completion.")
-  (shutdown-await [worker await-time-ms]
-    "Shut down, wait up to `await-time-ms` for a batch in progress to
-    finish (interrupting it after that), then close the connection.")
-  (status [worker]
-    "A map of `:state` (`:running`, `:shutdown`, or `:terminated`),
-    `:topic`, `:group`, `:record-count`, and `:last-processed-at`."))
+    Does nothing once the worker is shut down."))
+
+;; A worker also implements `ottla.protocols/IShutdown`: graceful shutdown
+;; stops accepting wake-ups, and `shutdown-await` closes the connection
+;; once the batch in progress finishes. And `ottla.protocols/IStatus`.
 
 (defn default-exception-handler
   [^Exception e]
@@ -68,11 +65,12 @@
   (wake! [_ max-eid]
     (wake-fn max-eid))
 
-  (shutdown! [_]
+  p/IShutdown
+  (graceful-shutdown [_]
     (.shutdown executor))
 
   (shutdown-await [this await-time-ms]
-    (shutdown! this)
+    (p/graceful-shutdown this)
     (try
       (when-not (.awaitTermination executor await-time-ms TimeUnit/MILLISECONDS)
         (.shutdownNow executor))
@@ -82,6 +80,7 @@
         (.close conn)
         (.interrupt (Thread/currentThread)))))
 
+  p/IStatus
   (status [_]
     (merge {:state (cond
                      (.isTerminated executor) :terminated
@@ -93,7 +92,7 @@
 
   Closeable
   (close [this]
-    (shutdown-await this await-close-ms)))
+    (p/shutdown-await this await-close-ms)))
 
 (defn- single-slot-executor
   "A single thread with room for one queued task; a newer task replaces

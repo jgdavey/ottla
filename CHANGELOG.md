@@ -7,7 +7,7 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ### Added
 
-* `start-listener`: a LISTEN connection that many consumers can share.
+* `start-listener`: a LISTEN connection that many consumers can share. Like consumers, listeners support `status` (`:state`, `:connected?`, `:channels`, `:reconnects`), `graceful-shutdown`, and `shutdown-await`.
 * `start-standalone-consumer`: start a consumer with a listener of its own. `start-consumer` is an alias for it.
 * `start-listening-consumer`: start a consumer on a shared listener.
 * `start-poll-only-consumer`: start a poll-only consumer, with no LISTEN connection.

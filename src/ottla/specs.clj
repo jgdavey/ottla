@@ -178,6 +178,7 @@
 (def ^:private listener-opt-keys
   [:ottla.config/conn-map
    :ottla.listener/executor
+   :ottla.consumer/await-close-ms
    :ottla.consumer/listen-min-ms
    :ottla.consumer/listen-max-ms
    :ottla.consumer/reconnect-ms

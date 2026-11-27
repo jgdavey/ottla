@@ -3,6 +3,7 @@
             [ottla.test-helpers :as th :refer [*config*]]
             [ottla.core :as ottla]
             [ottla.consumer :as consumer]
+            [ottla.protocols :as p]
             [pg.core :as pg])
   (:import [java.util.concurrent Executors ExecutorService ScheduledExecutorService]))
 
@@ -95,14 +96,20 @@
                               "select pid from pg_stat_activity where application_name = $1"
                               {:params [app-name]})
         ^ExecutorService executor (Executors/newCachedThreadPool)
-        [seen handler] (collector)]
+        [seen handler] (collector)
+        listener-ref (atom nil)]
     (try
       (with-open [listener (ottla/start-listener *config* {:executor executor
                                                            :conn-map listener-conn-map})
                   _c (ottla/start-listening-consumer (consumer-config) listener {:topic "exec"} handler
                                                          {:poll-ms no-poll-ms})]
+        (reset! listener-ref listener)
         (append! "exec" "e1")
-        (is (eventually 2000 #(= ["e1"] @seen))))
+        (is (eventually 2000 #(= ["e1"] @seen)))
+        (is (= {:state :running :connected? true :channels #{"exec"} :reconnects 0}
+               (p/status listener))))
+      (is (= :terminated (:state (p/status @listener-ref)))
+          "closing waits for the listener to stop")
       (is (eventually 2000 #(empty? (backends))) "closing the listener closes its connection")
       (is (not (.isShutdown executor)) "the listener leaves a passed-in executor running")
       (finally
@@ -131,5 +138,22 @@
         (is (eventually 2000 #(let [[{new-pid :pid}] (backends)]
                                 (and new-pid (not= pid new-pid))))
             "the listener reconnected")
+        (is (pos? (:reconnects (p/status listener))))
         (append! "flaky" "f3")
         (is (eventually 2000 #(= ["f1" "f2" "f3"] @seen)))))))
+
+(deftest listener-shutdown-before-start-test
+  (testing "a listener whose task never started still terminates on close"
+    (let [^ExecutorService executor (Executors/newSingleThreadExecutor)
+          release (promise)]
+      (try
+        ;; Occupy the executor's only thread, so the listener's task stays queued
+        (.submit executor ^Runnable (fn [] @release))
+        (let [l (ottla/start-listener *config* {:executor executor})]
+          (is (= :running (:state (p/status l))))
+          (is (not (:connected? (p/status l))))
+          (.close ^java.io.Closeable l)
+          (is (= :terminated (:state (p/status l)))))
+        (finally
+          (deliver release true)
+          (.shutdownNow executor))))))
