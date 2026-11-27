@@ -33,7 +33,7 @@
   (try (some-> message parse-long)
        (catch Exception _ nil)))
 
-(defn- wake! [exception-handler f eid]
+(defn- wake! [f eid exception-handler]
   (try
     (f eid)
     (catch Exception e
@@ -59,15 +59,16 @@
         (doseq [ch added] (pg/listen conn ch))
         (doseq [ch (remove wanted listening)] (pg/unlisten conn ch))
         (swap! state assoc :channels wanted)
+        ;; Newly added subscriptions get a first "catch-up" wake
         (doseq [ch added
                 f (vals (get subs ch))]
-          (wake! exception-handler f nil))
+          (wake! f nil exception-handler))
         (pg/poll-notifications conn)
         (let [notifications (pg/drain-notifications conn)
               subs (:subs @state)]
           (doseq [{:keys [channel message]} notifications
                   f (vals (get subs channel))]
-            (wake! exception-handler f (parse-eid message)))
+            (wake! f (parse-eid message) exception-handler))
           (let [next-delay (if (seq notifications)
                              listen-min-ms
                              (min listen-max-ms (* 2 delay-ms)))]
