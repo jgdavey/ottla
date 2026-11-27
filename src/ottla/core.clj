@@ -332,14 +332,14 @@
   Note: when using commit-mode `:auto` and `:tx-wrap`, this is handled
   automatically."
   [config selection record]
-  (postgres/commit-offset! config selection (:eid record)))
+  (postgres/commit-offset! config (postgres/normalize-selection selection) (:eid record)))
 
 (defn reset-consumer-offset!
   "Change a consumer's offset to the provided number exactly.
   Use `0` as the new-offset to replay all records from the earliest
   available."
   [config selection new-offset]
-  (postgres/reset-offset! config selection new-offset))
+  (postgres/reset-offset! config (postgres/normalize-selection selection) new-offset))
 
 (defn- topic-arg
   [topic]
