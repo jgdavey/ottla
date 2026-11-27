@@ -190,7 +190,7 @@
    {:keys [executor listen-min-ms listen-max-ms reconnect-ms exception-handler thread-name
            await-close-ms]
     listen-conn-map :conn-map
-    :or {listen-min-ms 2
+    :or {listen-min-ms 10
          listen-max-ms 250
          reconnect-ms 2000
          await-close-ms 1000

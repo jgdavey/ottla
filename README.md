@@ -401,7 +401,7 @@ accepts these options, which configure the
 consumer's own listener (pass them to `start-listener` for a shared one):
 
 - `:listen-min-ms` - minimum delay between checks of the LISTEN connection
-  for notifications, used right after activity. (default 2)
+  for notifications, used right after activity. (default 10)
 - `:listen-max-ms` - maximum delay between LISTEN checks. While idle, the
   delay doubles from `:listen-min-ms` up to this value, so it bounds the
   latency of the first record after a quiet period. (default 250)

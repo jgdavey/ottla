@@ -105,7 +105,7 @@
   ^Consumer
   [config selection handler
    {:keys [exception-handler listen-min-ms listen-max-ms listen-ms reconnect-ms await-close-ms]
-    :or {listen-min-ms 2
+    :or {listen-min-ms 10
          await-close-ms 1000
          reconnect-ms 2000
          exception-handler default-exception-handler}
