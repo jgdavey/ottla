@@ -161,6 +161,14 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s()")
    :key-type (keyword key_type)
    :value-type (keyword value_type)})
 
+(def subs-fillfactor
+  "Fillfactor for the subs table. Each fetch updates its group's row
+  (cursor, updated_at), and neither column is indexed, so with room left
+  on the page those updates can be HOT updates, which skip index
+  maintenance and are pruned without waiting for vacuum. The table has
+  one small row per group, so leaving half of each page free is cheap."
+  50)
+
 (defn ensure-schema
   [{:keys [conn schema]}]
   (pg/with-connection
@@ -176,14 +184,18 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s()")
                                     [:table_name :text [:not nil] :unique]
                                     [:key_type :text [:not nil]]
                                     [:value_type :text [:not nil]]]})
-     (honey/execute conn
-                    {:create-table [(keyword schema "subs") :if-not-exists]
-                     :with-columns [[:sid :int :primary-key :generated :always :as :identity]
-                                    [:topic :text [:not nil] [:references (keyword schema "topics") :topic]]
-                                    [:group_id :text [:not nil] [:default [:inline default-subscription-group]]]
-                                    [:cursor :bigint [:not nil] [:default [:inline 0]]]
-                                    [:updated_at :timestamptz [:not nil] [:default negative-infinity]]
-                                    [[:unique] [:composite :topic :group_id]]]})
+     ;; HoneySQL has no clause for storage parameters; the statement has
+     ;; no params, so append them
+     (pg/execute conn
+                 (str (first (honey.sql/format
+                              {:create-table [(keyword schema "subs") :if-not-exists]
+                               :with-columns [[:sid :int :primary-key :generated :always :as :identity]
+                                              [:topic :text [:not nil] [:references (keyword schema "topics") :topic]]
+                                              [:group_id :text [:not nil] [:default [:inline default-subscription-group]]]
+                                              [:cursor :bigint [:not nil] [:default [:inline 0]]]
+                                              [:updated_at :timestamptz [:not nil] [:default negative-infinity]]
+                                              [[:unique] [:composite :topic :group_id]]]}))
+                      " WITH (fillfactor = " subs-fillfactor ")"))
      (add-missing-serialize-triggers! conn schema))))
 
 (defn delete-topic

@@ -29,7 +29,7 @@ Closing and restarting is the only option. A pause/resume mechanism
 would let operators temporarily halt consumption without losing the
 connection or restarting threads.
 
-## Poison records block or crash the whole batch
+### Poison records block or crash the whole batch
 Currently, if a deserializer throws for a single record, the entire
 batch fails and the consumer's exception handler is invoked. Likewise,
 with the `:tx-wrap` commit mode a handler that keeps throwing
@@ -71,10 +71,14 @@ time-range partitioned layout for `log__*` tables so retention becomes
 
 ### Hot subs row per group
 Each consumer fetch is its own transaction that locks and updates the
-group's `subs` row. That's fine at default batch sizes, but under
-heavy load it's a hot row churning dead tuples. Consider tuning
-`fillfactor` on `subs` (to enable HOT updates), and document the
-trade-off with `:max-records`.
+group's `subs` row. `init!` now creates `subs` with `fillfactor = 50`,
+so those updates can be HOT updates. Still to do:
+- Existing installs keep the default fillfactor. `ALTER TABLE ... SET
+  (fillfactor = 50)` (only affects pages written after it, unless the
+  table is rewritten) could go in `init!` alongside the `updated_at`
+  migration.
+- Document the trade-off with `:max-records`: bigger batches mean fewer
+  updates to the row.
 
 ## Kafka parity (document as non-goals, or consider)
 - Partitions / scale-out within a single group.

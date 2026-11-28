@@ -166,6 +166,15 @@
             (is b-blocked? "B's append waits for A's transaction to finish")
             (is (= ["a" "b"] delivered))))))))
 
+(deftest subs-table-fillfactor-test
+  (is (= [(str "fillfactor=" postgres/subs-fillfactor)]
+         (-> (pg/execute th/*conn* "select reloptions from pg_class where oid = $1::text::regclass"
+                         {:params [(str (:schema *config*) ".subs")]})
+             first
+             :reloptions
+             vec))
+      "init! creates the subs table with room for HOT updates"))
+
 (deftest ensure-schema-adds-missing-serialize-triggers-test
   (let [{:keys [schema conn]} *config*
         _ (postgres/create-topic *config* "legacy")
