@@ -88,7 +88,7 @@
     - `:group`             consumer group id
     - `:offset`            last committed eid for this group
     - `:topic-eid`         highest eid available in the topic
-    - `:lag`               number of unread records (topic-eid - offset)
+    - `:lag`               topic-eid - offset: an upper bound on unread records, since eids can have gaps
     - `:updated-at`        java.time.Instant of the last offset commit (nil if never committed)
     - `:timestamp`         java.time.Instant of the last consumed record (nil if offset is 0)
     - `:topic-timestamp`   java.time.Instant of the latest record in the topic (nil if empty)

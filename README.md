@@ -287,8 +287,11 @@ short-lived consumers.
 
 If no subscription exists for the given topic and group, one is created
 automatically at startup with the cursor set to 0, so the consumer will
-read from the beginning of the topic. To start from a specific point,
-call `reset-consumer-offset!` before starting the consumer.
+read from the beginning of the topic. To start a new group somewhere
+else, create its subscription first with `ensure-subscription` and its
+`:from` option (see [Managing subscriptions
+explicitly](#managing-subscriptions-explicitly)). `reset-consumer-offset!`
+only moves an existing subscription.
 
 ```clojure
 ;; Graceful shutdown — waits up to await-close-ms for in-flight work to finish
@@ -301,9 +304,12 @@ call `reset-consumer-offset!` before starting the consumer.
 
 By default, a Consumer maintains 2 database connections: one solely
 for listening for real-time notifications from the database, and one
-for fetching records. This latter connection can be reused in
-handlers. It also runs 3 threads: a listener, a scheduler (for
-polling), and a worker (for the handler).
+for fetching records, which it also holds its group's lock on (see
+[One active consumer per group](#one-active-consumer-per-group)). The
+handler receives this latter connection, and can reuse it. It also
+runs 3 threads: a listener, a scheduler (for polling), and a worker
+(for the handler). Consumers on a shared listener, and poll-only
+consumers, keep just the one connection.
 
 #### Sharing listeners and schedulers
 
@@ -451,10 +457,13 @@ or a direct connection, works.
 
 #### Handler performance
 
-The handler runs on a single worker thread. If the handler is slow, work
-will queue up and LISTEN/NOTIFY-triggered fetches may be dropped (the
-worker uses a bounded queue with a discard-oldest policy). Long-running
-work should be handed off to a separate thread pool inside the handler.
+The handler runs on a single worker thread, one batch at a time. While
+a batch is in progress, at most one wake-up (from a notification or a
+poll) waits behind it, and newer ones replace it, so wake-ups coalesce
+rather than pile up. No records are lost: the next fetch starts from
+the group's offset. But a slow handler delays every record behind it,
+so hand long-running work off to a separate thread pool inside the
+handler.
 
 #### Delivery guarantees
 
@@ -569,7 +578,9 @@ consumer group to process only future records, ignoring the existing backlog.
 ;;      :processing-delay #object[java.time.Duration "PT5S"]} ,,,]
 ```
 
-- `:lag` is the count of unread records; `0` means fully caught up
+- `:lag` is the latest eid minus the offset: an upper bound on the
+  number of unread records, since eids can have gaps (e.g. from
+  rolled-back appends). `0` means fully caught up
 - `:updated-at` is the `java.time.Instant` when the consumer last committed its offset; `nil` if the subscription has never consumed a record
 - `:timestamp-lag` is a `java.time.Duration` between the last consumed record and the latest record; `nil` if the topic is empty or `:offset` is `0`
 - `:processing-delay` is a `java.time.Duration` from when the last consumed record was published to when the consumer committed it; `nil` if `:updated-at` or `:timestamp` is `nil`
