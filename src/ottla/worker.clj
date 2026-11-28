@@ -127,12 +127,12 @@
         (.interrupt (Thread/currentThread)))
       (finally
         ;; Closing the session releases the lock
-        (conn/close! connection)
+        (.close ^Closeable connection)
         (reset! lock nil))))
 
   p/IStatus
   (status [_]
-    (let [{:keys [connected?] :as conn-status} (conn/status connection)]
+    (let [{:keys [connected?] :as conn-status} (p/status connection)]
       (merge {:state (cond
                        (.isTerminated executor) :terminated
                        (.isShutdown executor) :shutdown
@@ -189,9 +189,9 @@
          thread-name "ottla-worker"}
     :as opts}]
   (assert (string? topic) "topic is required")
-  (let [connection (conn/reconnecting (or worker-conn-map (:conn-map config))
-                                      {:reconnect-ms reconnect-ms
-                                       :label (str "Consumer worker " thread-name)})
+  (let [connection (conn/reconnection-connection (or worker-conn-map (:conn-map config))
+                                                 {:reconnect-ms reconnect-ms
+                                                  :label (str "Consumer worker " thread-name)})
         ;; Connect now, so a consumer that can't connect fails to start
         config (assoc config :conn (conn/connection! connection))]
     (try
@@ -223,5 +223,5 @@
                                               (on-shutdown)))))))]
         (Worker. executor connection lock wake-fn selection stats await-close-ms))
       (catch Throwable t
-        (conn/close! connection)
+        (.close ^Closeable connection)
         (throw t)))))

@@ -105,7 +105,7 @@
           (when continue?
             (recur)))))
     (finally
-      (conn/close! connection))))
+      (.close ^Closeable connection))))
 
 (deftype Subscription [state channel id closed?]
   p/IStatus
@@ -168,7 +168,7 @@
   p/IStatus
   (status [_]
     (let [{:keys [closed? channels]} @state
-          {:keys [connected? reconnects]} (conn/status connection)]
+          {:keys [connected? reconnects]} (p/status connection)]
       {:state (cond
                 (zero? (.getCount terminated)) :terminated
                 closed? :shutdown
@@ -214,8 +214,8 @@
                                  :task :pending
                                  :channels #{}})
                    :terminated (CountDownLatch. 1)
-                   :connection (conn/reconnecting conn-map {:reconnect-ms reconnect-ms
-                                                            :label "Listener"})
+                   :connection (conn/reconnection-connection conn-map {:reconnect-ms reconnect-ms
+                                                                       :label "Listener"})
                    ;; Never start above the ceiling (e.g. a small max means "fixed delay")
                    :listen-min-ms (min listen-min-ms listen-max-ms)
                    :listen-max-ms listen-max-ms
