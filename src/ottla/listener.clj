@@ -7,6 +7,7 @@
   reconciles the LISTENed channels with the current subscriptions, then
   dispatches any pending notifications."
   (:require [clojure.tools.logging :as log]
+            [ottla.connection :as conn]
             [ottla.protocols :as p]
             [ottla.threads :as threads]
             [pg.core :as pg])
@@ -78,33 +79,33 @@
 (defn- run-listener!
   "The listener's task: connect and listen, reconnecting after failures,
   until the listener is closed or the thread is interrupted."
-  [{:keys [state conn-map reconnect-ms] :as listener}]
-  (loop [reconnects 0]
-    (when-not (stop? @state)
-      (when (pos? reconnects)
-        (log/warnf "Listener disconnected, reconnecting in %dms (%d previous attempts)"
-                   reconnect-ms reconnects)
-        (swap! state assoc :reconnects reconnects))
-      (let [continue?
-            (try
-              (when (pos? reconnects)
-                (Thread/sleep (long reconnect-ms)))
-              (with-open [conn ^java.lang.AutoCloseable (pg/connect conn-map)]
-                (swap! state assoc :connected? true)
-                (listen-loop! conn listener))
-              (not (stop? @state))
-              (catch InterruptedException _
-                false)
-              (catch Exception e
-                (if (stop? @state)
-                  false
-                  (do
-                    (log/error e "Error in listener")
-                    true)))
-              (finally
-                (swap! state assoc :connected? false :channels #{})))]
-        (when continue?
-          (recur (inc reconnects)))))))
+  [{:keys [state connection] :as listener}]
+  (try
+    (loop []
+      (when-not (stop? @state)
+        (let [continue?
+              (try
+                ;; Wait out reconnect-ms after a failure
+                (Thread/sleep (long (conn/wait-ms connection)))
+                (when-let [c (conn/connection! connection)]
+                  (listen-loop! c listener))
+                (not (stop? @state))
+                (catch InterruptedException _
+                  false)
+                (catch Exception e
+                  (if (stop? @state)
+                    false
+                    (do
+                      (log/error e "Error in listener")
+                      true)))
+                (finally
+                  ;; Channels are LISTENed per connection
+                  (swap! state assoc :channels #{})
+                  (conn/failed! connection)))]
+          (when continue?
+            (recur)))))
+    (finally
+      (conn/close! connection))))
 
 (deftype Subscription [state channel id closed?]
   p/IStatus
@@ -129,8 +130,8 @@
   (toString [this]
     (str "#Subscription" (pr-str (p/status this)))))
 
-(defrecord Listener [state ^CountDownLatch terminated conn-map listen-min-ms listen-max-ms
-                     reconnect-ms exception-handler ^ExecutorService executor close-executor?
+(defrecord Listener [state ^CountDownLatch terminated connection listen-min-ms listen-max-ms
+                     exception-handler ^ExecutorService executor close-executor?
                      await-close-ms]
   IListener
   (subscribe [_ channel wake-fn]
@@ -166,7 +167,8 @@
 
   p/IStatus
   (status [_]
-    (let [{:keys [closed? connected? channels reconnects]} @state]
+    (let [{:keys [closed? channels]} @state
+          {:keys [connected? reconnects]} (conn/status connection)]
       {:state (cond
                 (zero? (.getCount terminated)) :terminated
                 closed? :shutdown
@@ -210,15 +212,13 @@
                                  :closed? false
                                  ;; The loop task: :pending, :running, :done, or :skipped
                                  :task :pending
-                                 :connected? false
-                                 :channels #{}
-                                 :reconnects 0})
+                                 :channels #{}})
                    :terminated (CountDownLatch. 1)
-                   :conn-map conn-map
+                   :connection (conn/reconnecting conn-map {:reconnect-ms reconnect-ms
+                                                            :label "Listener"})
                    ;; Never start above the ceiling (e.g. a small max means "fixed delay")
                    :listen-min-ms (min listen-min-ms listen-max-ms)
                    :listen-max-ms listen-max-ms
-                   :reconnect-ms reconnect-ms
                    :exception-handler exception-handler
                    :executor executor
                    :close-executor? close-executor?
