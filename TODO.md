@@ -42,20 +42,6 @@ dead-letter callback option on `start-consumer`).
 
 ## Correctness
 
-### Multiple consumers in the same group behave inconsistently
-There are no partitions, so a group is really one logical cursor.
-With two consumers in one group:
-- `:tx-wrap` — the `FOR UPDATE` on the subs row is held through the
-  handler, so they take turns (safe, no parallelism).
-- `:auto` — the lock is released after the fetch, so they process
-  different batches concurrently and out of order.
-- `:manual` — the offset doesn't move until the handler commits, so
-  both fetch the same batch (duplicates).
-
-Either document "one consumer per group", or have the consumer take a
-session-level advisory lock on (topic, group) so additional consumers
-wait as hot standbys (roughly Kafka's failover behavior).
-
 ### `:manual` mode can hot-loop
 If the handler doesn't commit and the batch is full
 (`= max-records num-handled`), `do-work-fn` immediately re-queues and

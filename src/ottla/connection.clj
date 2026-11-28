@@ -1,7 +1,8 @@
 (ns ottla.connection
   "A single database connection, opened from a conn-map, that is replaced
-  after it fails. Used by listeners, which need a session of their own
-  for LISTEN.
+  after it fails. Used by listeners and workers, which each need a session
+  of their own: the listener for LISTEN, the worker for its group's
+  advisory lock.
 
   After a failure, the next connection is opened no sooner than
   `reconnect-ms` later. `connection!` doesn't wait for that: it returns
@@ -71,6 +72,15 @@
             (do (.close new-conn) nil)
             new-conn))))))
 
+(defn- healthy?
+  "Whether `conn` is open and answers a query."
+  [^Connection conn]
+  (and (not (.isClosed conn))
+       (try
+         (pg/query conn "select 1")
+         true
+         (catch Exception _ false))))
+
 (defn- close-quietly
   [label ^Connection conn]
   (try
@@ -86,6 +96,15 @@
                                   (cond-> (assoc s :conn nil)
                                     (and (:conn s) (not (:closed? s))) (assoc :failed-at (now-ms)))))]
     (some->> (:conn old) (close-quietly label))))
+
+(defn drop-if-broken!
+  "After an error, check the connection, and if it's broken, treat it as
+  failed (see `failed!`). Returns true if it was dropped."
+  [{:keys [state] :as rc}]
+  (let [{:keys [conn]} @state]
+    (when (and conn (not (healthy? conn)))
+      (failed! rc)
+      true)))
 
 (defn close!
   "Close the connection, if open. No connection is opened after this."

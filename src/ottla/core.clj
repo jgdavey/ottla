@@ -184,6 +184,9 @@
   and committing, and starts a listener of its own, with its own LISTEN
   connection, to learn about new records as they're appended.
 
+  Only one consumer per group is active at a time; any others wait as
+  hot standbys. See `start-listening-consumer`.
+
   To share one listener across many consumers, use
   `start-listening-consumer` instead. To poll only, with no listener,
   use `start-poll-only-consumer`.
@@ -204,9 +207,8 @@
       - `:listen-min-ms`     (int) min delay between LISTEN checks, used right after activity (default 10)
       - `:listen-max-ms`     (int) max delay between LISTEN checks; the delay doubles while idle up to this (default 250)
       - `:listen-ms`         (int) alias for `:listen-max-ms`
-      - `:reconnect-ms`      (int) how long to wait before reconnecting the listener after a disconnect (default 2000)
-      `:conn-map` applies to the listener as well as to the consumer's own
-      connection.
+      `:conn-map` and `:reconnect-ms` apply to the listener as well as to
+      the consumer's own connection.
 
   The `:exception-handler` also handles exceptions raised in the listener."
   ^Consumer
@@ -229,10 +231,20 @@
   thread of its own, keeps a database connection of its own for fetching
   and committing, and creates its subscription if it doesn't exist yet.
 
+  Only one consumer per group is active at a time. A consumer fetches only
+  while its connection's session holds an advisory lock on the group's
+  subscription; other consumers in the group, in this process or others,
+  wait as hot standbys, trying the lock on each notification or poll.
+  `(status consumer)` reports `:active?`. Because session advisory locks
+  need a real session, don't connect consumers through PgBouncer in
+  transaction pooling mode.
+
     - `config` a config map. The consumer connects from its `:conn-map`
       (or the `:conn-map` option), and closes that connection on close. It
       ignores the config's `:conn`, so a config with a pool in `:conn` for
-      producers can be passed to consumers as-is.
+      producers can be passed to consumers as-is. If the connection
+      breaks, the consumer reconnects on a later notification or poll, no
+      sooner than `:reconnect-ms` after, and comes back as a standby.
     - `listener`  a listener from `start-listener`
     - `selection` a topic (string) or a map:
        - `:topic`        (string) name of topic to listen to
@@ -253,6 +265,8 @@
       - `:max-records`       (int) max records fetched per batch (default 100)
       - `:conn-map`          a pg2 connection map for the consumer's
                              connection, in place of the config's
+      - `:reconnect-ms`      (int) how long to wait before reconnecting after
+                             the connection breaks (default 2000)
 
   Deserializers do the opposite of serializers, turning a serialized
   value into a deserialized one. The same built-ins are available as

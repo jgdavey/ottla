@@ -325,9 +325,7 @@ checks, `(ottla.protocols/status listener)` reports whether it is
 `:reconnects`. A consumer's status reports `:listening?`: whether it's
 currently getting real-time delivery, or only polling (e.g. while its
 listener reconnects). The listener's `:conn-map` option can point it at
-a different server than the config's, e.g. straight at Postgres while
-fetches go through PgBouncer in transaction mode, where LISTEN doesn't
-work.
+a different server than the config's.
 
 For a poll-only consumer, use `start-poll-only-consumer`. It uses no LISTEN
 connection, and picks up new records every `:poll-ms`, so lower
@@ -388,6 +386,8 @@ The options arg accepts the following keys:
 - `:max-records` - maximum number of records to fetch per batch (default 100)
 - `:conn-map` - a connection map for the consumer's own connection, in
   place of the config's `:conn-map`
+- `:reconnect-ms` - how long to wait before reconnecting after the
+  consumer's connection breaks. (default 2000)
 - `:deserialize-key` - a deserializer for the record keys
 - `:deserialize-value` - a deserializer for the record values
 - `:exception-handler` - a function that will receive any uncaught
@@ -408,10 +408,8 @@ consumer's own listener (pass them to `start-listener` for a shared one):
   delay doubles from `:listen-min-ms` up to this value, so it bounds the
   latency of the first record after a quiet period. (default 250)
 - `:listen-ms` - alias for `:listen-max-ms`
-- `:reconnect-ms` - how long to wait before reconnecting the listener
-  after a disconnect. (default 2000)
 
-Its `:conn-map` option applies to its listener too.
+Its `:conn-map` and `:reconnect-ms` options apply to its listener too.
 
 Uncaught exceptions thrown either in the handler, any deserializer, or
 from fetching will be caught and fed to the `exception-handler`, which
@@ -419,6 +417,37 @@ by default just prints the exception, but could instead log it or in
 some other way act on it. If the exception-handler returns
 `ottla/shutdown` (i.e. `:ottla/shutdown`), the Consumer will begin its
 shutdown process.
+
+#### One active consumer per group
+
+Only one consumer in a group processes records at a time. Each
+consumer keeps a connection of its own, and only fetches
+while that connection's session holds a Postgres advisory lock on the
+group's subscription. Start more consumers in the same group, in the
+same process or in others, and they wait as hot standbys. On each
+notification or poll, a standby tries to take the lock. Once the active
+consumer's session ends, the first standby to try gets the lock and
+carries on from the group's offset.
+
+A standby takes over:
+
+- when the active consumer closes, on the standby's next notification
+  or poll; poll-only standbys take up to `:poll-ms`
+- when the active consumer's connection drops, once Postgres notices
+  the session is gone. If the network is cut rather than the process
+  stopping, that can take as long as the server's TCP keepalive
+  settings allow.
+
+Because the lock and the fetches share one session, a consumer can't
+fetch after losing its lock. A consumer whose connection breaks
+reconnects on a later notification or poll, no sooner than
+`:reconnect-ms` after, and comes back as a standby. A consumer's status
+reports `:active?` (whether it holds its group's lock), `:connected?`,
+and `:reconnects`.
+
+Session advisory locks need a real session, so don't connect
+consumers through PgBouncer in transaction pooling mode. Session mode,
+or a direct connection, works.
 
 #### Handler performance
 
@@ -621,9 +650,11 @@ map rather than a name to skip the topic lookup on each append:
 #### Each consumer has a connection of its own
 
 A consumer opens its own connection from the config's `:conn-map` (or
-its `:conn-map` option), and keeps it until it closes. It fetches and
-runs its handler on that connection. The handler receives that
-connection in its `config`, so use it rather than opening another.
+its `:conn-map` option), and keeps it until it closes. It holds its
+group's lock on that connection (see [One active consumer per
+group](#one-active-consumer-per-group)), and fetches and runs its
+handler on it. The handler receives that connection in its `config`,
+so use it rather than opening another.
 
 Consumers ignore the config's `:conn`. You can put a pool in `:conn`
 for producers (see [Keep a connection (or pool) in the producer's
@@ -643,7 +674,7 @@ you consume.
 
 To budget connections against the server's `max_connections`, count:
 
-- one per consumer, in every process
+- one per consumer, active or standby, in every process
 - one per listener
 - what the producers' pools need
 
@@ -653,3 +684,10 @@ sharing one listener use 11.
 
 With `:tx-wrap`, the handler runs inside the fetch transaction, so
 keep handlers short: a long-running transaction holds back vacuum.
+
+#### Run standbys for failover
+
+Run each group's consumer in more than one process. One is active and
+the rest wait as standbys. When the active consumer's process stops,
+or its connection drops, a standby takes over (see [One active
+consumer per group](#one-active-consumer-per-group)).

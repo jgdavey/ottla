@@ -61,6 +61,12 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s('%s')")
   the topic table's oid."
   30490)
 
+(def consumer-lock-classid
+  "First key of the two-key session advisory lock a consumer holds while
+  it's its group's active consumer. The second key is the subscription's
+  `sid`."
+  30491)
+
 (def serialize-function-template
   ;; Consumers advance their cursor to the max eid they've seen, so an eid
   ;; should land committed in strictly increasing order. This trigger is what
@@ -567,6 +573,27 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s()")
                                      [:= :group_id group]]})
         first
         :cursor)))
+
+(defn try-lock-subscription
+  "Try to take the session advisory lock for the subscription for
+  topic/group on `conn`, without waiting. Returns the subscription's `sid`
+  if this session now holds the lock, or nil if another session holds it
+  or there is no such subscription. Each success must be matched by one
+  `unlock-subscription` (or by closing the session)."
+  [{:keys [conn schema]} {:keys [topic group]}]
+  (let [{:keys [locked sid]} (first
+                              (honey/execute conn {:select [[[:pg_try_advisory_lock [:inline consumer-lock-classid] :sid] :locked]
+                                                            :sid]
+                                                   :from [(keyword schema "subs")]
+                                                   :where [:and [:= :topic topic]
+                                                           [:= :group_id group]]}))]
+    (when locked sid)))
+
+(defn unlock-subscription
+  "Release the session advisory lock taken by `try-lock-subscription` for
+  the subscription with `sid`."
+  [{:keys [conn]} sid]
+  (honey/execute conn {:select [[[:pg_advisory_unlock [:inline consumer-lock-classid] sid]]]}))
 
 (defn reset-offset!
   [{:keys [conn schema]} {:keys [topic group]} cursor]

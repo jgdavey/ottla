@@ -61,7 +61,7 @@
           (is (eventually 2000 #(= ["a1" "a2"] @aa-2)))
           (is (= ["a1"] @aa-1)))
         (is (= :running (:state (consumer/status c-bb))))
-        (is (:listening? (consumer/status c-bb)) "a consumer on a shared listener is listening")))))
+        (is (eventually 2000 #(:listening? (consumer/status c-bb))) "a consumer on a shared listener is listening")))))
 
 (deftest poll-only-consumer-test
   (text-topic! "polled")
@@ -109,8 +109,10 @@
         (reset! listener-ref listener)
         (append! "exec" "e1")
         (is (eventually 2000 #(= ["e1"] @seen)))
-        (is (= {:state :running :connected? true :channels #{"exec"} :reconnects 0}
-               (p/status listener))))
+        ;; e1 may arrive through the consumer's first poll, before the listener
+        ;; has started LISTENing on its channel
+        (is (eventually 2000 #(= {:state :running :connected? true :channels #{"exec"} :reconnects 0}
+                                 (p/status listener)))))
       (is (= :terminated (:state (p/status @listener-ref)))
           "closing waits for the listener to stop")
       (is (eventually 2000 #(empty? (backends))) "closing the listener closes its connection")
@@ -133,7 +135,8 @@
       (is (eventually 2000 #(= ["f1"] @seen)))
       (let [[{:keys [pid]}] (backends)]
         (is pid "the listener connection is visible")
-        (is (:listening? (consumer/status _c)))
+        ;; f1 may arrive through the first poll, before the listener LISTENs
+        (is (eventually 2000 #(:listening? (consumer/status _c))))
         (pg/execute th/*conn* "select pg_terminate_backend($1)" {:params [pid]})
         ;; Appended while the listener is down; the notification is lost,
         ;; so this arrives through the wake-up after re-LISTENing.

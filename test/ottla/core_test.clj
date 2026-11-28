@@ -50,45 +50,6 @@
     (is (= [{:meta nil :key 1 :value 42 :topic topic}]
            (mapv #(dissoc % :eid :timestamp) @records)))))
 
-(deftest test-consumers-ignore-the-configs-conn
-  (let [topic "config_pool"
-        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
-        pool (pg/pool (assoc th/conn-params :pool-min-size 1 :pool-max-size 2))
-        ;; One config for producers and consumers
-        config (assoc (dissoc *config* :conn) :conn pool)
-        records (atom [])
-        ex (atom [])]
-    (try
-      (with-open [_c (ottla/start-poll-only-consumer config topic
-                                                     (fn [cfg recs]
-                                                       (is (not (pg/pool? (:conn cfg)))
-                                                           "the handler gets the consumer's own connection")
-                                                       (swap! records into recs))
-                                                     {:poll-ms 20 :exception-handler #(swap! ex conj %)})]
-        (is (= 0 (.usedCount pool)) "the consumer doesn't borrow from the config's pool")
-        (ottla/append! config topic [{:key "k" :value "one"}])
-        (loop [i 0]
-          (when (and (empty? @records) (< i 100))
-            (Thread/sleep 10)
-            (recur (inc i)))))
-      (is (= ["one"] (mapv :value @records)))
-      (is (= 1 (-> (pg/execute pool "select 1 as one") first :one))
-          "closing the consumer leaves the config's pool open")
-      (is (= [] (mapv Throwable->map @ex)))
-      (finally
-        (pg/close pool)))))
-
-(deftest test-consumer-conn-map-option
-  (let [topic "consumer_conn_map"
-        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
-        app-name "ottla-consumer-conn-map-test"
-        backends #(pg/execute th/*conn*
-                              "select pid from pg_stat_activity where application_name = $1"
-                              {:params [app-name]})]
-    (with-open [_c (ottla/start-consumer (dissoc *config* :conn) topic (fn [_ _])
-                                         {:conn-map (assoc th/conn-params :pg-params {"application_name" app-name})})]
-      (is (= 2 (count (backends))) "the worker and its own listener both connect from the option"))
-    (is (empty? (backends)) "and close those connections when the consumer closes")))
 (deftest test-offset-fns-default-the-group
   (let [topic "offset_default_group"
         _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
@@ -139,6 +100,127 @@
     (is (= ["0" "1" "2" "3" "4"] (mapv :value @records))
         "full batches that were committed are followed straight away by the next")
     (is (= [] (mapv Throwable->map @ex)))))
+
+(defn- wait-until
+  [pred]
+  (loop [i 0]
+    (when (and (not (pred)) (< i 100))
+      (Thread/sleep 10)
+      (recur (inc i)))))
+
+(deftest test-one-active-consumer-per-group
+  (let [topic "standby"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        config (dissoc *config* :conn)
+        a-records (atom [])
+        b-records (atom [])
+        ex (atom [])
+        opts {:poll-ms 20 :exception-handler #(swap! ex conj %)}
+        a (ottla/start-poll-only-consumer config topic (fn [_ recs] (swap! a-records into recs)) opts)]
+    (try
+      (wait-until #(:active? (consumer/status a)))
+      (with-open [b (ottla/start-poll-only-consumer config topic (fn [_ recs] (swap! b-records into recs)) opts)]
+        (ottla/append! *config* topic [{:key "k" :value "one"}])
+        (wait-until #(seq @a-records))
+        (Thread/sleep 100)
+        (is (:active? (consumer/status a)))
+        (is (not (:active? (consumer/status b))) "a second consumer in the group waits as a standby")
+        (is (= ["one"] (mapv :value @a-records)))
+        (is (= [] @b-records))
+
+        (.close a)
+        (wait-until #(:active? (consumer/status b)))
+        (is (:active? (consumer/status b)) "the standby takes over once the active consumer closes")
+        (ottla/append! *config* topic [{:key "k" :value "two"}])
+        (wait-until #(seq @b-records))
+        (is (= ["two"] (mapv :value @b-records)) "and picks up where it left off"))
+      (is (= [] (mapv Throwable->map @ex)))
+      (finally
+        (.close a)))))
+
+(deftest test-standby-takes-over-when-active-connection-dies
+  (let [topic "standby_failover"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        config (dissoc *config* :conn)
+        pids (atom {})
+        b-records (atom [])
+        opts {:poll-ms 20 :exception-handler (fn [_])}]
+    (with-open [a (ottla/start-poll-only-consumer config topic
+                                                  (fn [cfg _] (swap! pids assoc :a (.getPid ^org.pg.Connection (:conn cfg))))
+                                                  opts)]
+      (wait-until #(:active? (consumer/status a)))
+      (with-open [b (ottla/start-poll-only-consumer config topic (fn [_ recs] (swap! b-records into recs)) opts)]
+        (ottla/append! *config* topic [{:key "k" :value "one"}])
+        (wait-until #(:a @pids))
+        ;; Kill the active consumer's session: its lock goes with it
+        (pg/execute th/*conn* "select pg_terminate_backend($1)" {:params [(:a @pids)]})
+        (wait-until #(:active? (consumer/status b)))
+        (is (:active? (consumer/status b)))
+        (ottla/append! *config* topic [{:key "k" :value "two"}])
+        (wait-until #(seq @b-records))
+        (is (= ["two"] (mapv :value @b-records)))
+        (is (not (:active? (consumer/status a)))
+            "the consumer whose session died comes back as a standby")))))
+
+(deftest test-consumers-ignore-the-configs-conn
+  (let [topic "config_pool"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        pool (pg/pool (assoc th/conn-params :pool-min-size 1 :pool-max-size 2))
+        ;; One config for producers and consumers
+        config (assoc (dissoc *config* :conn) :conn pool)
+        records (atom [])
+        ex (atom [])]
+    (try
+      (with-open [_c (ottla/start-poll-only-consumer config topic
+                                                     (fn [cfg recs]
+                                                       (is (not (pg/pool? (:conn cfg)))
+                                                           "the handler gets the consumer's own connection")
+                                                       (swap! records into recs))
+                                                     {:poll-ms 20 :exception-handler #(swap! ex conj %)})]
+        (is (= 0 (.usedCount pool)) "the consumer doesn't borrow from the config's pool")
+        (ottla/append! config topic [{:key "k" :value "one"}])
+        (loop [i 0]
+          (when (and (empty? @records) (< i 100))
+            (Thread/sleep 10)
+            (recur (inc i)))))
+      (is (= ["one"] (mapv :value @records)))
+      (is (= 1 (-> (pg/execute pool "select 1 as one") first :one))
+          "closing the consumer leaves the config's pool open")
+      (is (= [] (mapv Throwable->map @ex)))
+      (finally
+        (pg/close pool)))))
+
+(deftest test-consumer-conn-map-option
+  (let [topic "consumer_conn_map"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        app-name "ottla-consumer-conn-map-test"
+        backends #(pg/execute th/*conn*
+                              "select pid from pg_stat_activity where application_name = $1"
+                              {:params [app-name]})]
+    (with-open [_c (ottla/start-consumer (dissoc *config* :conn) topic (fn [_ _])
+                                         {:conn-map (assoc th/conn-params :pg-params {"application_name" app-name})})]
+      (is (= 2 (count (backends))) "the worker and its own listener both connect from the option"))
+    (is (empty? (backends)) "and close those connections when the consumer closes")))
+
+(deftest test-consumer-reconnects
+  (let [topic "consumer_reconnect"
+        _ (ottla/add-topic! *config* topic {:key-type :text :value-type :text})
+        pid (atom nil)
+        records (atom [])]
+    (with-open [c (ottla/start-poll-only-consumer (dissoc *config* :conn) topic
+                                                  (fn [cfg recs]
+                                                    (reset! pid (.getPid ^org.pg.Connection (:conn cfg)))
+                                                    (swap! records into recs))
+                                                  {:poll-ms 20 :reconnect-ms 20 :exception-handler (fn [_])})]
+      (ottla/append! *config* topic [{:key "k" :value "one"}])
+      (wait-until #(seq @records))
+      (let [old-pid @pid]
+        (pg/execute th/*conn* "select pg_terminate_backend($1)" {:params [old-pid]})
+        (ottla/append! *config* topic [{:key "k" :value "two"}])
+        (wait-until #(= 2 (count @records)))
+        (is (= ["one" "two"] (mapv :value @records)) "carries on after reconnecting")
+        (is (not= old-pid @pid) "on a new connection")
+        (is (match? {:active? true :connected? true :reconnects 1} (consumer/status c)))))))
 
 (deftest test-json-serde
   (let [topic "so_json"

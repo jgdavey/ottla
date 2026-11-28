@@ -7,14 +7,24 @@
   Wake-ups coalesce: at most one is queued behind the batch in progress,
   and a newer one replaces it. A batch that comes back full queues another
   fetch straight away, since there are likely more records; in `:manual`
-  commit mode, only if the handler committed some of it."
-  (:require [ottla.postgresql :as postgres]
+  commit mode, only if the handler committed some of it.
+
+  Only one worker per group is active at a time. Each worker keeps a
+  connection of its own (an `ottla.connection`, which it replaces if it
+  breaks), and fetches only while that connection's session holds the
+  group's advisory lock (see
+  `ottla.postgresql/try-lock-subscription`). The other workers in the group
+  are standbys: on each wake-up they try the lock, and the first to get it
+  once the active worker's session ends takes over. Since the lock and the
+  fetches share a session, a worker that loses its connection loses the
+  lock along with it, and can't fetch without it."
+  (:require [ottla.connection :as conn]
+            [ottla.postgresql :as postgres]
             [ottla.protocols :as p]
             [ottla.threads :as threads]
             [clojure.tools.logging :as log]
             [pg.core :as pg])
-  (:import [java.lang AutoCloseable]
-           [java.io Closeable]
+  (:import [java.io Closeable]
            [java.time Instant]
            [java.util.concurrent
             ArrayBlockingQueue
@@ -32,8 +42,9 @@
     Does nothing once the worker is shut down."))
 
 ;; A worker also implements `ottla.protocols/IShutdown`: graceful shutdown
-;; stops accepting wake-ups, and `shutdown-await` closes the connection
-;; once the batch in progress finishes. And `ottla.protocols/IStatus`.
+;; stops accepting wake-ups, and `shutdown-await` closes the worker's
+;; connection, and with it the group's lock, once the batch in progress
+;; finishes. And `ottla.protocols/IStatus`.
 
 (defn default-exception-handler
   [^Exception e]
@@ -73,8 +84,27 @@
                (and cursor (<= (:eid (first records)) cursor)))
              true)))))
 
+;;; The group's lock
+
+;; `lock` holds the subscription's sid while the worker's current
+;; connection holds the group's lock, and nil otherwise. It's reset
+;; whenever that connection is dropped, since the lock goes with it.
+
+(defn- active-conn!
+  "Make sure the worker has a connection, and try to take its group's lock
+  if it doesn't hold it already. Returns the connection if the worker holds
+  the lock, or nil if it's a standby, waiting to reconnect, or closed."
+  [config connection lock selection]
+  (when-let [c (conn/connection! connection)]
+    (if @lock
+      c
+      (when-let [sid (postgres/try-lock-subscription (assoc config :conn c) selection)]
+        (reset! lock sid)
+        c))))
+
 (deftype Worker [^ExecutorService executor
-                 ^AutoCloseable conn
+                 connection
+                 lock
                  wake-fn
                  selection
                  stats
@@ -92,21 +122,26 @@
     (try
       (when-not (.awaitTermination executor await-time-ms TimeUnit/MILLISECONDS)
         (.shutdownNow executor))
-      (.close conn)
       (catch InterruptedException _
         (.shutdownNow executor)
-        (.close conn)
-        (.interrupt (Thread/currentThread)))))
+        (.interrupt (Thread/currentThread)))
+      (finally
+        ;; Closing the session releases the lock
+        (conn/close! connection)
+        (reset! lock nil))))
 
   p/IStatus
   (status [_]
-    (merge {:state (cond
-                     (.isTerminated executor) :terminated
-                     (.isShutdown executor) :shutdown
-                     :else :running)
-            :topic (:topic selection)
-            :group (:group selection)}
-           @stats))
+    (let [{:keys [connected?] :as conn-status} (conn/status connection)]
+      (merge {:state (cond
+                       (.isTerminated executor) :terminated
+                       (.isShutdown executor) :shutdown
+                       :else :running)
+              :topic (:topic selection)
+              :group (:group selection)
+              :active? (boolean (and connected? @lock))}
+             conn-status
+             @stats)))
 
   Closeable
   (close [this]
@@ -124,35 +159,41 @@
 
 (defn start-worker
   "Connect, ensure the subscription for `selection` exists, and start a
-  worker that runs `handler` on its records.
+  worker that runs `handler` on its records whenever it's its group's
+  active worker.
 
   The worker keeps a connection of its own, opened from the `:conn-map`
-  option, or the config's `:conn-map` (never its `:conn`), and closes it
-  on shutdown.
+  option, or the config's `:conn-map` (never its `:conn`), for the group's
+  lock and for fetching and handling. If the connection breaks, the worker
+  reconnects on a later wake-up, no sooner than `:reconnect-ms` after,
+  and comes back as a standby.
 
   Options are the consumer's fetch and handle options (`:deserialize-key`,
   `:deserialize-value`, `:xform`, `:max-records`, `:exception-handler`,
-  `:await-close-ms`, `:conn-map`), plus:
+  `:await-close-ms`, `:conn-map`, `:reconnect-ms`), plus:
     - `:on-shutdown` (fn []) called after the worker shuts itself down
       because the exception handler returned `:ottla/shutdown`
     - `:thread-name` names the worker's thread"
   ^Worker
-  [{:keys [conn-map] :as config}
+  [config
    {:keys [topic] :as basic-selection}
    handler
-   {:keys [xform exception-handler await-close-ms max-records on-shutdown thread-name]
+   {:keys [xform exception-handler await-close-ms max-records on-shutdown thread-name reconnect-ms]
+    worker-conn-map :conn-map
     :or {await-close-ms 1000
          exception-handler default-exception-handler
          xform identity
          max-records 100
+         reconnect-ms 2000
          on-shutdown (fn [])
          thread-name "ottla-worker"}
-    worker-conn-map :conn-map
     :as opts}]
-  (assert (map? (or worker-conn-map conn-map)) "conn-map must be a connection map")
   (assert (string? topic) "topic is required")
-  (let [conn (pg/connect (or worker-conn-map conn-map))
-        config (assoc config :conn conn)]
+  (let [connection (conn/reconnecting (or worker-conn-map (:conn-map config))
+                                      {:reconnect-ms reconnect-ms
+                                       :label (str "Consumer worker " thread-name)})
+        ;; Connect now, so a consumer that can't connect fails to start
+        config (assoc config :conn (conn/connection! connection))]
     (try
       (let [xf (comp (postgres/deserializer-xf config topic opts) xform)
             selection (assoc (postgres/normalize-selection basic-selection) :xf xf :limit max-records)
@@ -160,20 +201,27 @@
                       "unknown commit-mode")
             _ (postgres/ensure-subscription config selection)
             executor (single-slot-executor thread-name)
+            lock (atom nil)
             stats (atom {:record-count 0
                          :last-processed-at nil})
             wake-fn (fn* wake-fn [max-eid]
                          (.execute executor
                                    (fn* []
                                         (try
-                                          (when (fetch-and-handle config (assoc selection :max max-eid) handler stats)
-                                            ;; Likely more records: fetch again straight away
-                                            (wake-fn max-eid))
+                                          (when-let [c (active-conn! config connection lock selection)]
+                                            (when (fetch-and-handle (assoc config :conn c)
+                                                                    (assoc selection :max max-eid)
+                                                                    handler
+                                                                    stats)
+                                              ;; Likely more records: fetch again straight away
+                                              (wake-fn max-eid)))
                                           (catch Exception ex
+                                            (when (conn/drop-if-broken! connection)
+                                              (reset! lock nil))
                                             (when (= :ottla/shutdown (exception-handler ex))
                                               (.shutdown executor)
                                               (on-shutdown)))))))]
-        (Worker. executor conn wake-fn selection stats await-close-ms))
+        (Worker. executor connection lock wake-fn selection stats await-close-ms))
       (catch Throwable t
-        (.close ^AutoCloseable conn)
+        (conn/close! connection)
         (throw t)))))
