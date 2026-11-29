@@ -5,6 +5,10 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
+This is a big release with lots of changes. Read the notes carefully if upgrading!
+
 ### Added
 
 * Consumer `status` includes `:listening?`: whether the consumer's listener is currently LISTENing on its topic (always false for poll-only consumers).
@@ -151,7 +155,8 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 Initial public release
 
-[Unreleased]: https://github.com/jgdavey/ottla/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jgdavey/ottla/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/jgdavey/ottla/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jgdavey/ottla/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jgdavey/ottla/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jgdavey/ottla/compare/v0.3.3...v0.4.0
