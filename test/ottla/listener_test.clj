@@ -204,3 +204,15 @@
       (Thread/sleep 100)
       (is (= [nil 7] @a) "other topics, malformed payloads, and other channels don't wake it")
       (is (= [nil nil] @b)))))
+
+(deftest close-interrupts-wait-test
+  (let [l (ottla/start-listener *config* {:listen-max-ms 60000})
+        _sub (listener/subscribe l "waiting" (fn [_]))]
+    (is (eventually 2000 #(:connected? (p/status l))))
+    ;; Let the listener block in its wait
+    (Thread/sleep 100)
+    (let [start (System/nanoTime)]
+      (.close ^java.io.Closeable l)
+      (is (= :terminated (:state (p/status l))))
+      (is (< (/ (- (System/nanoTime) start) 1e6) 1000)
+          "closing doesn't wait out :listen-max-ms"))))

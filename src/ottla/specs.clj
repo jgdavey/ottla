@@ -147,7 +147,6 @@
 (s/def :ottla.consumer/poll-ms pos-int?)
 (s/def :ottla.consumer/await-close-ms pos-int?)
 (s/def :ottla.consumer/listen-ms pos-int?)
-(s/def :ottla.consumer/listen-min-ms pos-int?)
 (s/def :ottla.consumer/listen-max-ms pos-int?)
 (s/def :ottla.consumer/reconnect-ms pos-int?)
 (s/def :ottla.consumer/max-records pos-int?)
@@ -171,7 +170,6 @@
 (def ^:private consumer-opt-keys
   (into shared-consumer-opt-keys
         [:ottla.consumer/listen-ms
-         :ottla.consumer/listen-min-ms
          :ottla.consumer/listen-max-ms
          :ottla.consumer/reconnect-ms]))
 
@@ -179,7 +177,6 @@
   [:ottla.config/conn-map
    :ottla.listener/executor
    :ottla.consumer/await-close-ms
-   :ottla.consumer/listen-min-ms
    :ottla.consumer/listen-max-ms
    :ottla.consumer/reconnect-ms
    :ottla.consumer/exception-handler])

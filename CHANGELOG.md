@@ -23,10 +23,15 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 ### Changed
 
 * (BREAKING) Topics now NOTIFY on a single channel, `ottla`, with the payload `<topic>:<eid>`, instead of on a channel named after the topic. A listener LISTENs once and routes notifications by topic, so a consumer joining a running listener is listening immediately. Run `init!` after upgrading to update the trigger function; until then, existing topics notify the old way and consumers fall back to polling for them. Consumers from earlier versions don't receive the new notifications either, so upgrade them together.
-* The default `:listen-min-ms` is now 10 (previously 2), for both a consumer's own listener and `start-listener`. Right after a notification, the listener checks for more every 10ms instead of every 2ms, which is much less noisy under steady traffic, at the cost of up to ~8ms more latency on a burst's follow-up records. Pass `:listen-min-ms 2` to keep the old behavior.
+* Listeners (a consumer's own, and `start-listener`) now block on `pg/await-notifications` instead of polling with adaptive backoff, so notifications are handled as soon as they arrive. `:listen-max-ms` (and its alias `:listen-ms`) is now the wait timeout between shutdown checks, and its default is raised from 250 to 2000; closing the listener interrupts the wait.
+* Update pg2 dependency to 0.1.53-SNAPSHOT
 * `start-consumer` no longer waits for its listener to be listening before returning. Instead, a consumer fetches when its listener starts (or resumes) listening on its topic, so records appended in between aren't missed.
 * README: corrected the delivery guarantees. The default `:auto` commit mode is at-most-once (the offset is committed before the handler runs), not at-least-once as previously documented. Added guidance on choosing between `:auto`, `:tx-wrap`, and `:manual`.
 * Appends to the same topic now block each other until the appending transaction ends. Run `init!` after upgrading to add the trigger to existing topics.
+
+### Removed
+
+* Option `:listen-min-ms`, for consumers and `start-listener` (ignored if passed)
 
 ## [0.6.0] - 2026-11-22
 

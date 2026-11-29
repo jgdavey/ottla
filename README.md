@@ -408,11 +408,10 @@ The options arg accepts the following keys:
 accepts these options, which configure the
 consumer's own listener (pass them to `start-listener` for a shared one):
 
-- `:listen-min-ms` - minimum delay between checks of the LISTEN connection
-  for notifications, used right after activity. (default 10)
-- `:listen-max-ms` - maximum delay between LISTEN checks. While idle, the
-  delay doubles from `:listen-min-ms` up to this value, so it bounds the
-  latency of the first record after a quiet period. (default 250)
+- `:listen-max-ms` - how long the listener blocks waiting for a
+  notification before re-checking whether it's shutting down.
+  Notifications are handled as soon as they arrive and closing the
+  listener interrupts the wait, so this rarely needs tuning. (default 2000)
 - `:listen-ms` - alias for `:listen-max-ms`
 
 Its `:conn-map` and `:reconnect-ms` options apply to its listener too.

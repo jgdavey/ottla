@@ -173,8 +173,8 @@
                              creates a single-threaded one, and shuts it down on
                              close. On close, the listener cancels its task on an
                              executor you pass in, but never shuts it down.
-      - `:listen-min-ms`     (int) min delay between checks, used right after activity (default 10)
-      - `:listen-max-ms`     (int) max delay between checks; the delay doubles while idle up to this (default 250)
+      - `:listen-max-ms`     (int) max time to block waiting for notifications before
+                             re-checking for shutdown (default 2000)
       - `:reconnect-ms`      (int) how long to wait before reconnecting after a disconnect (default 2000)
       - `:await-close-ms`    (int) when closing, how long to wait for the listener's task to stop (default 1000)
       - `:exception-handler` (fn [e]) handle exceptions raised while waking consumers"
@@ -207,8 +207,8 @@
     - `handler` a function that will receive a sequence of deserialized records
     - `opts` option map. All the options of `start-listening-consumer`, plus
       these, which configure the consumer's listener:
-      - `:listen-min-ms`     (int) min delay between LISTEN checks, used right after activity (default 10)
-      - `:listen-max-ms`     (int) max delay between LISTEN checks; the delay doubles while idle up to this (default 250)
+      - `:listen-max-ms`     (int) max time the listener blocks waiting for notifications
+                             before re-checking for shutdown (default 2000)
       - `:listen-ms`         (int) alias for `:listen-max-ms`
       `:conn-map` and `:reconnect-ms` apply to the listener as well as to
       the consumer's own connection.

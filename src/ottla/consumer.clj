@@ -104,9 +104,8 @@
   `ottla.core/start-standalone-consumer`."
   ^Consumer
   [config selection handler
-   {:keys [exception-handler listen-min-ms listen-max-ms listen-ms reconnect-ms await-close-ms]
-    :or {listen-min-ms 10
-         await-close-ms 1000
+   {:keys [exception-handler listen-max-ms listen-ms reconnect-ms await-close-ms]
+    :or {await-close-ms 1000
          reconnect-ms 2000
          exception-handler default-exception-handler}
     :as opts}]
@@ -114,9 +113,8 @@
                       config
                       {:thread-name (str (->thread-prefix (postgres/normalize-selection selection))
                                          "-listener")
-                       :listen-min-ms listen-min-ms
                        ;; :listen-ms is an alias for :listen-max-ms
-                       :listen-max-ms (or listen-max-ms listen-ms 250)
+                       :listen-max-ms (or listen-max-ms listen-ms 2000)
                        :reconnect-ms reconnect-ms
                        ;; Like the worker, connect from the option if given
                        :conn-map (:conn-map opts)

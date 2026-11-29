@@ -8,8 +8,9 @@
 
   The listener runs a single long-lived loop task on an ExecutorService
   (by default one of its own, with a single thread). The loop owns the
-  connection, so the connection is never used concurrently. Each pass
-  dispatches any pending notifications."
+  connection, so the connection is never used concurrently. It blocks
+  until notifications arrive or `listen-max-ms` passes, then dispatches
+  them."
   (:require [clojure.tools.logging :as log]
             [ottla.connection :as conn]
             [ottla.postgresql :as postgres]
@@ -48,11 +49,10 @@
 (defn- listen-loop!
   "Listen on `conn` until stopped or the connection fails. LISTENs on the
   notify channel and gives every current subscriber a catch-up wake (a
-  later subscriber wakes itself), then repeatedly dispatches pending
-  notifications. Sleeps between passes with adaptive backoff:
-  `listen-min-ms` right after activity, doubling while idle up to
-  `listen-max-ms`."
-  [conn {:keys [state listen-min-ms listen-max-ms exception-handler]}]
+  later subscriber wakes itself), then repeatedly blocks in
+  `pg/await-notifications` for up to `listen-max-ms` and dispatches what
+  arrived. Shutdown interrupts the wait, which closes the connection."
+  [conn {:keys [state listen-max-ms exception-handler]}]
   (pg/listen conn postgres/notify-channel)
   ;; Atomically with :listening?, so each subscriber gets exactly one
   ;; catch-up wake: from here, or from subscribe
@@ -60,20 +60,15 @@
     (doseq [fs (vals subs)
             f (vals fs)]
       (wake! f nil exception-handler)))
-  (loop [delay-ms listen-min-ms]
+  (loop []
     (when-not (stop? @state)
-      (pg/poll-notifications conn)
-      (let [notifications (pg/drain-notifications conn)
-            subs (:subs @state)]
-        (doseq [{:keys [message]} notifications
+      (let [subs (:subs @state)]
+        (doseq [{:keys [message]} (pg/drain-notifications conn)
                 :let [[topic eid] (postgres/parse-notification message)]
                 f (vals (get subs topic))]
-          (wake! f eid exception-handler))
-        (let [next-delay (if (seq notifications)
-                           listen-min-ms
-                           (min listen-max-ms (* 2 delay-ms)))]
-          (Thread/sleep (long next-delay))
-          (recur next-delay))))))
+          (wake! f eid exception-handler)))
+      (pg/await-notifications conn listen-max-ms)
+      (recur))))
 
 (defn- run-listener!
   "The listener's task: connect and listen, reconnecting after failures,
@@ -129,7 +124,7 @@
   (toString [this]
     (str "#Subscription" (pr-str (p/status this)))))
 
-(defrecord Listener [state ^CountDownLatch terminated connection listen-min-ms listen-max-ms
+(defrecord Listener [state ^CountDownLatch terminated connection listen-max-ms
                      exception-handler ^ExecutorService executor close-executor?
                      await-close-ms]
   IListener
@@ -144,7 +139,7 @@
   p/IShutdown
   (graceful-shutdown [_]
     ;; There's no work in progress to drain: stop the loop, interrupting
-    ;; its sleep. It closes its connection on the way out.
+    ;; its wait (which closes the connection).
     (let [[old] (swap-vals! state (fn [s]
                                     (cond-> (assoc s :closed? true)
                                       (= :pending (:task s)) (assoc :task :skipped))))]
@@ -193,11 +188,10 @@
   `:thread-name` (undocumented) names the thread of a listener-owned
   executor."
   [{:keys [conn-map]}
-   {:keys [executor listen-min-ms listen-max-ms reconnect-ms exception-handler thread-name
+   {:keys [executor listen-max-ms reconnect-ms exception-handler thread-name
            await-close-ms]
     listen-conn-map :conn-map
-    :or {listen-min-ms 10
-         listen-max-ms 250
+    :or {listen-max-ms 2000
          reconnect-ms 2000
          await-close-ms 1000
          exception-handler default-exception-handler
@@ -219,8 +213,6 @@
                    :terminated (CountDownLatch. 1)
                    :connection (conn/reconnection-connection conn-map {:reconnect-ms reconnect-ms
                                                                        :label "Listener"})
-                   ;; Never start above the ceiling (e.g. a small max means "fixed delay")
-                   :listen-min-ms (min listen-min-ms listen-max-ms)
                    :listen-max-ms listen-max-ms
                    :exception-handler exception-handler
                    :executor executor
