@@ -199,7 +199,11 @@
                               {:params [app-name]})]
     (with-open [_c (ottla/start-consumer (dissoc *config* :conn) topic (fn [_ _])
                                          {:conn-map (assoc th/conn-params :pg-params {"application_name" app-name})})]
+      ;; Both connect asynchronously
+      (wait-until #(= 2 (count (backends))))
       (is (= 2 (count (backends))) "the worker and its own listener both connect from the option"))
+    ;; Backends exit asynchronously
+    (wait-until #(empty? (backends)))
     (is (empty? (backends)) "and close those connections when the consumer closes")))
 
 (deftest test-consumer-reconnects

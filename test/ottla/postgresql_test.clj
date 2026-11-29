@@ -62,17 +62,25 @@
     (pg/with-connection [conn2 th/conn-params]
       (let [{:keys [topic]} (postgres/create-topic *config* topic)]
         (is (= topic "my-topic"))
-        (pg/listen conn2 topic)
+        (pg/listen conn2 postgres/notify-channel)
         (is (= 1
                (postgres/insert-records *config* topic [{:key (.getBytes "hi" "UTF-8")
                                                          :value (.getBytes "bye" "UTF-8")}])))
         (Thread/sleep 10)
         (is (pos? (pg/poll-notifications conn2)))
-        (is (= [{:message "1"
-                 :channel topic
+        (is (= [{:message "my-topic:1"
+                 :channel "ottla"
                  :msg :NotificationResponse
                  :self? false}]
                (mapv #(dissoc % :pid) (pg/drain-notifications conn2))))))))
+
+(deftest parse-notification-test
+  (is (= ["orders" 12] (postgres/parse-notification "orders:12")))
+  (is (= ["a:b" 3] (postgres/parse-notification "a:b:3")) "the topic may contain colons")
+  (is (= ["orders" nil] (postgres/parse-notification "orders:x")))
+  (is (= ["" 5] (postgres/parse-notification ":5")))
+  (is (nil? (postgres/parse-notification "12")) "no topic")
+  (is (nil? (postgres/parse-notification nil))))
 
 (deftest subscriptions-test
   (let [topic "topic"

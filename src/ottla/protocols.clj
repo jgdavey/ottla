@@ -15,9 +15,10 @@
     `:terminated` (stopped). The other keys depend on the component:
       - consumers and workers: `:topic`, `:group`, `:record-count`, and
         `:last-processed-at`. Consumers also report `:listening?`: whether
-        their listener is currently LISTENing on their topic, i.e. getting
+        their listener is currently LISTENing, i.e. getting
         real-time delivery rather than only polling (always false for a
         poll-only consumer)
-      - listeners: `:connected?`, `:channels` (the set of channels it's
-        LISTENing on), and `:reconnects` (reconnect attempts so far)
-      - listener subscriptions: `:channel` and `:listening?`"))
+      - listeners: `:connected?`, `:listening?`, `:topics` (the set of
+        topics it has subscribers for), and `:reconnects` (reconnect
+        attempts so far)
+      - listener subscriptions: `:topic` and `:listening?`"))

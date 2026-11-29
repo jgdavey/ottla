@@ -29,6 +29,21 @@
   [x]
   (first (honey.sql/format (keyword x))))
 
+(def notify-channel
+  "The channel every topic's trigger NOTIFYs on, with the payload
+  `<topic>:<eid>` (see `parse-notification`)."
+  "ottla")
+
+(defn parse-notification
+  "Parse a notification payload of the form `<topic>:<eid>` into
+  `[topic eid]`. The topic is everything before the last colon; eid is
+  nil if what follows isn't a long. Returns nil if there is no colon."
+  [^String payload]
+  (when-let [i (some-> payload (str/last-index-of ":"))]
+    [(subs payload 0 i)
+     (try (parse-long (subs payload (inc i)))
+          (catch Exception _ nil))]))
+
 (def trigger-function-template
   ;; currval() is session-local and returns the last value obtained from nextval()
   ;; in the current session. For a statement-level AFTER INSERT trigger this is the
@@ -41,7 +56,8 @@ BEGIN
     SELECT currval(pg_get_serial_sequence(TG_TABLE_SCHEMA || '.' || TG_TABLE_NAME, 'eid'))
       into newoffset;
 
-    PERFORM pg_notify(TG_ARGV[0], newoffset::text);
+    -- TG_ARGV[0] is the topic name
+    PERFORM pg_notify('%s', TG_ARGV[0] || ':' || newoffset::text);
     IF TG_LEVEL = 'ROW' THEN
         return NEW;
     ELSE
@@ -175,7 +191,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION %s()")
    [conn conn]
    (pg/with-transaction [conn conn]
      (pg/execute conn (str "create schema if not exists \"" schema "\""))
-     (pg/query conn (format trigger-function-template (trigger-function-name schema)))
+     (pg/query conn (format trigger-function-template (trigger-function-name schema) notify-channel))
      (pg/query conn (format serialize-function-template (serialize-function-name schema) append-lock-classid))
      (honey/execute conn
                     {:create-table [(keyword schema "topics") :if-not-exists]

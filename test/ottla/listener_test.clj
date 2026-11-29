@@ -110,8 +110,8 @@
         (append! "exec" "e1")
         (is (eventually 2000 #(= ["e1"] @seen)))
         ;; e1 may arrive through the consumer's first poll, before the listener
-        ;; has started LISTENing on its channel
-        (is (eventually 2000 #(= {:state :running :connected? true :channels #{"exec"} :reconnects 0}
+        ;; has started LISTENing
+        (is (eventually 2000 #(= {:state :running :connected? true :listening? true :topics #{"exec"} :reconnects 0}
                                  (p/status listener)))))
       (is (= :terminated (:state (p/status @listener-ref)))
           "closing waits for the listener to stop")
@@ -170,10 +170,37 @@
   (with-open [l (ottla/start-listener *config*)]
     (let [sub (listener/subscribe l "subbed" (fn [_]))]
       (is (eventually 2000 #(:listening? (p/status sub))))
-      (is (= {:state :running :channel "subbed" :listening? true} (p/status sub)))
+      (is (= {:state :running :topic "subbed" :listening? true} (p/status sub)))
       (is (= (str "#Subscription" (pr-str (p/status sub))) (str sub)))
       (.close ^java.io.Closeable sub)
       (.close ^java.io.Closeable sub)
-      (is (= {:state :terminated :channel "subbed" :listening? false} (p/status sub)))
-      (is (eventually 2000 #(empty? (:channels (p/status l))))
-          "the listener UNLISTENs once the last subscription closes"))))
+      (is (= {:state :terminated :topic "subbed" :listening? false} (p/status sub)))
+      (is (empty? (:topics (p/status l))) "closing the last subscription removes its topic")
+      (is (:listening? (p/status l)) "the listener keeps listening"))))
+
+(deftest subscribe-while-listening-test
+  (with-open [l (ottla/start-listener *config*)]
+    (is (eventually 2000 #(:listening? (p/status l))))
+    (let [wakes (atom [])
+          sub (listener/subscribe l "late" #(swap! wakes conj %))]
+      (is (= [nil] @wakes) "a subscriber to a listening listener is woken at once")
+      (is (:listening? (p/status sub)) "and is listening at once")
+      (.close ^java.io.Closeable sub))))
+
+(deftest routes-by-topic-test
+  (with-open [l (ottla/start-listener *config*)]
+    (let [a (atom [])
+          b (atom [])
+          _sa (listener/subscribe l "ta" #(swap! a conj %))
+          _sb (listener/subscribe l "tb" #(swap! b conj %))]
+      (is (eventually 2000 #(:listening? (p/status l))))
+      (is (eventually 2000 #(and (= [nil] @a) (= [nil] @b))) "catch-up wakes")
+      (pg/notify th/*conn* "ottla" "ta:7")
+      (pg/notify th/*conn* "ottla" "tb:x")
+      (pg/notify th/*conn* "ottla" "tc:9")
+      (pg/notify th/*conn* "ottla" "junk")
+      (pg/notify th/*conn* "ta" "8")
+      (is (eventually 2000 #(and (= [nil 7] @a) (= [nil nil] @b))))
+      (Thread/sleep 100)
+      (is (= [nil 7] @a) "other topics, malformed payloads, and other channels don't wake it")
+      (is (= [nil nil] @b)))))

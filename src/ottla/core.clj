@@ -154,7 +154,10 @@
 
   Like a consumer, a listener implements `ottla.protocols/IShutdown` and
   `ottla.protocols/IStatus`. Its status reports `:state`, `:connected?`,
-  `:channels`, and `:reconnects`.
+  `:listening?`, `:topics`, and `:reconnects`.
+
+  All topics NOTIFY on a single channel, `ottla`, so a listener LISTENs
+  once and routes notifications to its consumers by topic.
 
   The listener runs as one long-lived task on an executor, which it
   occupies for as long as the listener is open.
