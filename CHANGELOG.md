@@ -5,6 +5,12 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-16
+
+### Changed
+
+* Bumped pg2 dependencies, and clojure.tools.logging
+
 ## [0.7.0] - 2026-11-29
 
 This is a big release with lots of changes. Read the notes carefully if upgrading!
@@ -155,7 +161,8 @@ This is a big release with lots of changes. Read the notes carefully if upgradin
 
 Initial public release
 
-[Unreleased]: https://github.com/jgdavey/ottla/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/jgdavey/ottla/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/jgdavey/ottla/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jgdavey/ottla/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jgdavey/ottla/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jgdavey/ottla/compare/v0.4.0...v0.5.0
