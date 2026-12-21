@@ -14,7 +14,7 @@ JAR_DEPS=$(CLJ_FILES) pom.xml README.md
 TARGET_DIR:=target
 OUTPUT_JAR=$(TARGET_DIR)/com.joshuadavey/ottla-$(VERSION).jar
 
-.PHONY: clean deploy test
+.PHONY: clean db-down db-up deploy test
 
 .DEFAULT_GOAL:=jar
 
@@ -29,7 +29,13 @@ deploy: $(OUTPUT_JAR)
 pom.xml: deps.edn
 	clojure -Spom
 
-test:
+db-up:
+	docker compose up -d --wait
+
+db-down:
+	docker compose down
+
+test: db-up
 	OTTLA_TEST_SCHEMA=ottla_test bin/kaocha
 
 clean:

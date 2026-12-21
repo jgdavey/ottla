@@ -1,0 +1,20 @@
+# Throwaway Postgres for tests and the REPL. Matches the defaults in
+# test/test-config.edn; data lives on tmpfs, so `docker compose down`
+# wipes it.
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ottla
+      POSTGRES_DB: ottla
+      POSTGRES_HOST_AUTH_METHOD: trust
+    command: ["postgres", "-c", "fsync=off", "-c", "full_page_writes=off"]
+    ports:
+      - "${PGPORT:-5432}:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U ottla -d ottla"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
