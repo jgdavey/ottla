@@ -672,6 +672,13 @@ listener and pass it to `start-listening-consumer` instead (see
 Only one LISTEN connection is needed however many topics and groups
 you consume.
 
+A listener pings the server after 5 seconds without a notification, so
+it notices a connection that a NAT or load balancer silently dropped,
+and the pings keep such middleboxes from dropping it as idle. A ping on
+a dead connection fails after the connection's `:so-timeout` (10000ms
+unless the listener's `:conn-map` sets one), and the listener
+reconnects.
+
 #### Budget connections
 
 To budget connections against the server's `max_connections`, count:

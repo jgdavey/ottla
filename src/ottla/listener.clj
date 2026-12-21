@@ -41,10 +41,15 @@
     (catch Exception e
       (exception-handler e))))
 
-;; How long each wait for notifications blocks. Closing interrupts the
-;; wait, so this only bounds how long the loop could miss a close that
-;; didn't interrupt it.
-(def ^:private await-timeout-ms 5000)
+;; How long each wait for notifications blocks before the loop pings the
+;; server. Closing interrupts the wait, so this doesn't delay closing.
+(def ^:private default-await-timeout-ms 5000)
+
+;; The read timeout for the listener's connection, unless its conn-map sets
+;; one, so a ping on a dead connection fails instead of waiting forever.
+;; pg2's waits for notifications set their own timeout, so it doesn't
+;; apply to them.
+(def ^:private default-so-timeout-ms 10000)
 
 (defn- stop? [{:keys [closed?]}]
   (or closed?
@@ -54,8 +59,15 @@
   "Listen on `conn` until stopped or the connection fails. LISTENs on the
   notify channel and gives every current subscriber a catch-up wake (a
   later subscriber wakes itself), then repeatedly blocks until
-  notifications arrive and dispatches them."
-  [conn {:keys [state exception-handler]}]
+  notifications arrive and dispatches them.
+
+  Nothing else is sent while listening, so a connection that's silently
+  dropped (e.g. by a NAT or load balancer) would otherwise go unnoticed.
+  After `await-timeout-ms` with nothing received, the loop pings the
+  server: on a dead connection the ping times out (see
+  `default-so-timeout-ms`) and throws, and the listener reconnects. The
+  pings also keep middleboxes from dropping the connection as idle."
+  [conn {:keys [state await-timeout-ms exception-handler]}]
   (pg/listen conn postgres/notify-channel)
   ;; Atomically with :listening?, so each subscriber gets exactly one
   ;; catch-up wake: from here, or from subscribe
@@ -65,7 +77,9 @@
       (wake! f nil exception-handler)))
   (loop []
     (when-not (stop? @state)
-      (pg/await-notifications conn await-timeout-ms)
+      (when (zero? (pg/await-notifications conn await-timeout-ms))
+        ;; Notifications that arrive meanwhile are kept, for the drain
+        (pg/query conn "-- ottla listener ping"))
       (let [notifications (pg/drain-notifications conn)
             subs (:subs @state)]
         (doseq [{:keys [message]} notifications
@@ -128,7 +142,7 @@
   (toString [this]
     (str "#Subscription" (pr-str (p/status this)))))
 
-(defrecord Listener [state ^CountDownLatch terminated connection
+(defrecord Listener [state ^CountDownLatch terminated connection await-timeout-ms
                      exception-handler ^ExecutorService executor close-executor?
                      await-close-ms]
   IListener
@@ -189,17 +203,23 @@
 (defn start-listener
   "Start a listener. See `ottla.core/start-listener`.
 
-  `:thread-name` (undocumented) names the thread of a listener-owned
-  executor."
+  Undocumented options:
+    - `:thread-name` names the thread of a listener-owned executor
+    - `:await-timeout-ms` how long to wait for notifications before
+      pinging (for tests)"
   [{:keys [conn-map]}
-   {:keys [executor reconnect-ms exception-handler thread-name await-close-ms]
+   {:keys [executor reconnect-ms exception-handler thread-name await-close-ms
+           await-timeout-ms]
     listen-conn-map :conn-map
     :or {reconnect-ms 2000
+         await-timeout-ms default-await-timeout-ms
          await-close-ms 1000
          exception-handler default-exception-handler
          thread-name "ottla-listener"}}]
   (let [conn-map (or listen-conn-map conn-map)
         _ (assert (map? conn-map) "conn-map must be a connection map")
+        conn-map (cond-> conn-map
+                   (not (contains? conn-map :so-timeout)) (assoc :so-timeout default-so-timeout-ms))
         _ (assert (or (nil? executor) (instance? ExecutorService executor))
                   ":executor must be a java.util.concurrent.ExecutorService")
         close-executor? (nil? executor)
@@ -215,6 +235,7 @@
                    :terminated (CountDownLatch. 1)
                    :connection (conn/reconnection-connection conn-map {:reconnect-ms reconnect-ms
                                                                        :label "Listener"})
+                   :await-timeout-ms await-timeout-ms
                    :exception-handler exception-handler
                    :executor executor
                    :close-executor? close-executor?

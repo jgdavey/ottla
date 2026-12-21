@@ -9,6 +9,10 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 * The listener now blocks on the LISTEN connection until a notification arrives (pg2's `await-notifications`) instead of polling with adaptive backoff, so records are picked up as soon as they're notified, even after a quiet period. Closing a listener interrupts the wait.
 
+### Fixed
+
+* A listener didn't notice when its LISTEN connection was silently dropped (e.g. by a NAT or load balancer): it kept reporting `:listening? true` and missed notifications until the OS's TCP keepalive gave up, while consumers fell back to polling. It now pings the server after 5s without a notification and reconnects if the ping fails. Its connection gets a 10000ms `:so-timeout` unless its `:conn-map` sets one, so a ping on a dead connection fails instead of waiting forever.
+
 ### Removed
 
 * (BREAKING) The `:listen-min-ms`, `:listen-max-ms`, and `:listen-ms` options of `start-listener` and `start-standalone-consumer`. They tuned the polling backoff, which is gone. They're now ignored.

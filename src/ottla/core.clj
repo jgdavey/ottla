@@ -166,7 +166,9 @@
     - `opts` option map:
       - `:conn-map`          a pg2 connection map for the listener, in place of
                              the config's (e.g. to LISTEN on a direct connection
-                             while fetches go through PgBouncer)
+                             while fetches go through PgBouncer). Unless it sets
+                             `:so-timeout`, the listener uses 10000ms, so it
+                             notices a dead connection
       - `:executor`          an ExecutorService to run the listener's task on. It
                              must have a thread to spare for as long as the
                              listener is open. When omitted, the listener

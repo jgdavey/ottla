@@ -6,7 +6,8 @@
             [ottla.listener :as listener]
             [ottla.protocols :as p]
             [pg.core :as pg])
-  (:import [java.util.concurrent Executors ExecutorService ScheduledExecutorService]))
+  (:import [java.net ServerSocket Socket]
+           [java.util.concurrent Executors ExecutorService ScheduledExecutorService]))
 
 (test/use-fixtures :each
   th/instrument-fixture
@@ -149,6 +150,81 @@
         (is (eventually 2000 #(:listening? (consumer/status _c))) "listening again after reconnecting")
         (append! "flaky" "f3")
         (is (eventually 2000 #(= ["f1" "f2" "f3"] @seen)))))))
+
+(defn- start-proxy!
+  "A TCP proxy to the test database. `(drop!)` silently drops every
+  connection open through it, like a NAT or load balancer forgetting
+  them: both sockets stay open, but whatever either side sends is
+  discarded, with no reset or close. Connections made afterwards work.
+  Returns `[port drop! close]`."
+  [{:keys [host port]}]
+  (let [server (ServerSocket. 0)
+        conns (atom #{})
+        pump (fn [^Socket from ^Socket to dropped?]
+               (future
+                 (try
+                   (let [in (.getInputStream from)
+                         out (.getOutputStream to)
+                         buf (byte-array 8192)]
+                     (loop []
+                       (let [n (.read in buf)]
+                         (when (pos? n)
+                           (when-not @dropped?
+                             (.write out buf 0 n)
+                             (.flush out))
+                           (recur)))))
+                   (catch Exception _))))]
+    (future
+      (try
+        (while true
+          (let [client (.accept server)
+                upstream (Socket. ^String host (int port))
+                dropped? (atom false)]
+            (swap! conns conj [client upstream dropped?])
+            (pump client upstream dropped?)
+            (pump upstream client dropped?)))
+        (catch Exception _)))
+    [(.getLocalPort server)
+     (fn drop! []
+       (doseq [[_ _ dropped?] @conns]
+         (reset! dropped? true)))
+     (fn close []
+       (.close server)
+       (doseq [[^Socket client ^Socket upstream] @conns]
+         (.close client)
+         (.close upstream)))]))
+
+(deftest listener-detects-dropped-connection-test
+  (text-topic! "dropped")
+  (let [[port drop! close-proxy] (start-proxy! th/conn-params)
+        [seen handler] (collector)]
+    (try
+      (with-open [listener (ottla/start-listener *config* {:conn-map (assoc th/conn-params
+                                                                            :port port
+                                                                            :so-timeout 500)
+                                                           :await-timeout-ms 100
+                                                           :reconnect-ms 50})
+                  c (ottla/start-listening-consumer (consumer-config) listener {:topic "dropped"} handler
+                                                    {:poll-ms no-poll-ms})]
+        (is (eventually 2000 #(:listening? (consumer/status c))))
+        (testing "pinging an idle, healthy connection"
+          ;; Several idle waits, so several pings
+          (Thread/sleep 500)
+          (append! "dropped" "d1")
+          (is (eventually 2000 #(= ["d1"] @seen)))
+          (is (zero? (:reconnects (p/status listener))) "doesn't reconnect"))
+        (testing "a silently dropped connection"
+          (drop!)
+          ;; Its notification is lost, so this arrives through the wake-up
+          ;; after reconnecting
+          (append! "dropped" "d2")
+          (is (eventually 5000 #(= ["d1" "d2"] @seen)))
+          (is (pos? (:reconnects (p/status listener))) "is detected, and the listener reconnects")
+          (is (eventually 2000 #(:listening? (consumer/status c))) "listening again after reconnecting")
+          (append! "dropped" "d3")
+          (is (eventually 2000 #(= ["d1" "d2" "d3"] @seen)))))
+      (finally
+        (close-proxy)))))
 
 (deftest listener-shutdown-before-start-test
   (testing "a listener whose task never started still terminates on close"
