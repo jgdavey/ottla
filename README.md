@@ -404,18 +404,9 @@ The options arg accepts the following keys:
   - `:tx-wrap` — fetches the batch, runs the handler, and commits the offset in a single transaction; the offset only advances if the handler returns without throwing
   - `:manual` — never commits automatically; use `commit-offset!` in your handler
 
-`start-standalone-consumer` (and its alias `start-consumer`) also
-accepts these options, which configure the
-consumer's own listener (pass them to `start-listener` for a shared one):
-
-- `:listen-min-ms` - minimum delay between checks of the LISTEN connection
-  for notifications, used right after activity. (default 10)
-- `:listen-max-ms` - maximum delay between LISTEN checks. While idle, the
-  delay doubles from `:listen-min-ms` up to this value, so it bounds the
-  latency of the first record after a quiet period. (default 250)
-- `:listen-ms` - alias for `:listen-max-ms`
-
-Its `:conn-map` and `:reconnect-ms` options apply to its listener too.
+For `start-standalone-consumer` (and its alias `start-consumer`), the
+`:conn-map` and `:reconnect-ms` options apply to the consumer's own
+listener too.
 
 Uncaught exceptions thrown either in the handler, any deserializer, or
 from fetching will be caught and fed to the `exception-handler`, which

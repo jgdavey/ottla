@@ -5,6 +5,14 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ## [Unreleased]
 
+### Changed
+
+* The listener now blocks on the LISTEN connection until a notification arrives (pg2's `await-notifications`) instead of polling with adaptive backoff, so records are picked up as soon as they're notified, even after a quiet period. Closing a listener interrupts the wait.
+
+### Removed
+
+* (BREAKING) The `:listen-min-ms`, `:listen-max-ms`, and `:listen-ms` options of `start-listener` and `start-standalone-consumer`. They tuned the polling backoff, which is gone. They're now ignored.
+
 ## [0.7.1] - 2026-12-16
 
 ### Changed

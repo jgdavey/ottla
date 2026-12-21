@@ -41,6 +41,11 @@
     (catch Exception e
       (exception-handler e))))
 
+;; How long each wait for notifications blocks. Closing interrupts the
+;; wait, so this only bounds how long the loop could miss a close that
+;; didn't interrupt it.
+(def ^:private await-timeout-ms 5000)
+
 (defn- stop? [{:keys [closed?]}]
   (or closed?
       (.isInterrupted (Thread/currentThread))))
@@ -48,11 +53,9 @@
 (defn- listen-loop!
   "Listen on `conn` until stopped or the connection fails. LISTENs on the
   notify channel and gives every current subscriber a catch-up wake (a
-  later subscriber wakes itself), then repeatedly dispatches pending
-  notifications. Sleeps between passes with adaptive backoff:
-  `listen-min-ms` right after activity, doubling while idle up to
-  `listen-max-ms`."
-  [conn {:keys [state listen-min-ms listen-max-ms exception-handler]}]
+  later subscriber wakes itself), then repeatedly blocks until
+  notifications arrive and dispatches them."
+  [conn {:keys [state exception-handler]}]
   (pg/listen conn postgres/notify-channel)
   ;; Atomically with :listening?, so each subscriber gets exactly one
   ;; catch-up wake: from here, or from subscribe
@@ -60,20 +63,16 @@
     (doseq [fs (vals subs)
             f (vals fs)]
       (wake! f nil exception-handler)))
-  (loop [delay-ms listen-min-ms]
+  (loop []
     (when-not (stop? @state)
-      (pg/poll-notifications conn)
+      (pg/await-notifications conn await-timeout-ms)
       (let [notifications (pg/drain-notifications conn)
             subs (:subs @state)]
         (doseq [{:keys [message]} notifications
                 :let [[topic eid] (postgres/parse-notification message)]
                 f (vals (get subs topic))]
           (wake! f eid exception-handler))
-        (let [next-delay (if (seq notifications)
-                           listen-min-ms
-                           (min listen-max-ms (* 2 delay-ms)))]
-          (Thread/sleep (long next-delay))
-          (recur next-delay))))))
+        (recur)))))
 
 (defn- run-listener!
   "The listener's task: connect and listen, reconnecting after failures,
@@ -129,7 +128,7 @@
   (toString [this]
     (str "#Subscription" (pr-str (p/status this)))))
 
-(defrecord Listener [state ^CountDownLatch terminated connection listen-min-ms listen-max-ms
+(defrecord Listener [state ^CountDownLatch terminated connection
                      exception-handler ^ExecutorService executor close-executor?
                      await-close-ms]
   IListener
@@ -144,7 +143,7 @@
   p/IShutdown
   (graceful-shutdown [_]
     ;; There's no work in progress to drain: stop the loop, interrupting
-    ;; its sleep. It closes its connection on the way out.
+    ;; its wait. It closes its connection on the way out.
     (let [[old] (swap-vals! state (fn [s]
                                     (cond-> (assoc s :closed? true)
                                       (= :pending (:task s)) (assoc :task :skipped))))]
@@ -193,12 +192,9 @@
   `:thread-name` (undocumented) names the thread of a listener-owned
   executor."
   [{:keys [conn-map]}
-   {:keys [executor listen-min-ms listen-max-ms reconnect-ms exception-handler thread-name
-           await-close-ms]
+   {:keys [executor reconnect-ms exception-handler thread-name await-close-ms]
     listen-conn-map :conn-map
-    :or {listen-min-ms 10
-         listen-max-ms 250
-         reconnect-ms 2000
+    :or {reconnect-ms 2000
          await-close-ms 1000
          exception-handler default-exception-handler
          thread-name "ottla-listener"}}]
@@ -219,9 +215,6 @@
                    :terminated (CountDownLatch. 1)
                    :connection (conn/reconnection-connection conn-map {:reconnect-ms reconnect-ms
                                                                        :label "Listener"})
-                   ;; Never start above the ceiling (e.g. a small max means "fixed delay")
-                   :listen-min-ms (min listen-min-ms listen-max-ms)
-                   :listen-max-ms listen-max-ms
                    :exception-handler exception-handler
                    :executor executor
                    :close-executor? close-executor?
