@@ -5,6 +5,8 @@ This change log follows the conventions of [keepachangelog.com](http://keepachan
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Changed
 
 * The listener now blocks on the LISTEN connection until a notification arrives (pg2's `await-notifications`) instead of polling with adaptive backoff, so records are picked up as soon as they're notified, even after a quiet period. Closing a listener interrupts the wait.
@@ -173,7 +175,8 @@ This is a big release with lots of changes. Read the notes carefully if upgradin
 
 Initial public release
 
-[Unreleased]: https://github.com/jgdavey/ottla/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/jgdavey/ottla/compare/v0.8.0...HEAD
+[0.7.1]: https://github.com/jgdavey/ottla/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/jgdavey/ottla/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jgdavey/ottla/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jgdavey/ottla/compare/v0.5.0...v0.6.0
